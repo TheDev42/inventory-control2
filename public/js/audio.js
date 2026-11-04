@@ -85,6 +85,7 @@ export const TONES = {
   found: { label: 'Lost / disassembled item recovered', play: () => { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => note(f, i * 0.08, i === 3 ? 0.3 : 0.1, tri)); } },
   pat_pass: { label: 'PAT pass', play: () => { note(1318.5, 0, 0.3); note(1760, 0.13, 0.42); } },
   pat_fail: { label: 'PAT fail', play: () => { note(330, 0, 0.22, { type: 'sawtooth', gain: 0.16 }); note(233, 0.2, 0.42, { type: 'sawtooth', gain: 0.16 }); } },
+  pat_duplicate: { label: 'PAT already tested in the last 24 hours (not recorded)', play: () => { [660, 660, 660].forEach((f, i) => note(f, i * 0.14, 0.08, { type: 'square', gain: 0.12 })); note(330, 0.46, 0.3, { type: 'square', gain: 0.12 }); } },
   warn: { label: 'Duplicate / already done', play: () => { note(440, 0, 0.09, { type: 'square', gain: 0.1 }); note(440, 0.15, 0.09, { type: 'square', gain: 0.1 }); } },
   error: { label: 'Blocked / error', play: () => note(140, 0, 0.42, { type: 'sawtooth', gain: 0.2 }) },
   unknown: { label: 'Barcode not in system', play: () => { note(420, 0, 0.11, { type: 'square', gain: 0.1 }); note(315, 0.13, 0.11, { type: 'square', gain: 0.1 }); note(210, 0.26, 0.2, { type: 'square', gain: 0.1 }); } },

@@ -12,12 +12,13 @@ export const MODES = [
   { id: 'out', label: 'Scan OUT', hint: 'Scan to add items to the selected rental' },
   { id: 'return', label: 'Return', hint: 'Scan anywhere to return items to active inventory' },
   { id: 'store', label: 'Store', hint: 'Scan to put items into the selected container. An item that is out on a rental is returned as it goes in' },
-  { id: 'pat', label: 'PAT test', hint: 'Scan to record a PAT result' },
+  // Only on the PAT testing tab (it turns itself on there and off when you leave), never as a button in the bar
+  { id: 'pat', label: 'PAT test', hint: 'Scan to record a PAT result', tabOnly: true },
 ];
 
 const saved = store.get('scan', {});
 export const state = {
-  mode: MODES.some((m) => m.id === saved.mode) ? saved.mode : 'lookup',
+  mode: 'lookup', // every visit starts in Lookup; pages that need another mode switch to it themselves
   rentalId: saved.rentalId || null,
   containerId: saved.containerId || null,
   patResult: saved.patResult === 'fail' ? 'fail' : 'pass',
@@ -32,10 +33,12 @@ export const setInterceptor = (fn) => { interceptor = fn; };
 const el = {};
 const log = [];
 let panel = null; // 'log' | 'sound' | null
+let pendingDuplicate = null; // a barcode PAT tested in the last 24 hours: scanning it again straight away records it anyway
 
 /* ---------- public helpers for views ---------- */
 export function setMode(mode, ctx = {}) {
   state.mode = mode;
+  pendingDuplicate = null;
   if ('rentalId' in ctx) state.rentalId = ctx.rentalId;
   if ('containerId' in ctx) state.containerId = ctx.containerId;
   persist();
@@ -57,7 +60,7 @@ export async function refreshLists() {
 
 /* ---------- rendering ---------- */
 function renderModes() {
-  mount(el.modes, html`${MODES.map((m) => html`<button type="button" class="mode-btn m-${m.id}" data-mode="${m.id}" aria-pressed="${String(state.mode === m.id)}" title="${m.hint}">${m.label}</button>`)}`);
+  mount(el.modes, html`${MODES.filter((m) => !m.tabOnly).map((m) => html`<button type="button" class="mode-btn m-${m.id}" data-mode="${m.id}" aria-pressed="${String(state.mode === m.id)}" title="${m.hint}">${m.label}</button>`)}`);
   el.bar.className = `scanbar mode-${state.mode}`;
 }
 
@@ -78,18 +81,14 @@ function renderCtx() {
           .map((c) => html`<option value="${c.id}" ${c.id === state.containerId ? 'selected' : ''}>${c.name} (${c.barcode})</option>`)}</optgroup>`)}
       </select></label>`;
   } else if (state.mode === 'pat') {
-    body = html`<div class="seg" role="group" aria-label="PAT result">
-        <button type="button" class="seg-btn pass" data-pat="pass" aria-pressed="${String(state.patResult === 'pass')}">✓ Pass</button>
-        <button type="button" class="seg-btn fail" data-pat="fail" aria-pressed="${String(state.patResult === 'fail')}">✕ Fail</button>
-      </div>
-      <label class="ctx-field">Tester <input id="sb-tester" type="text" value="${state.tester}" placeholder="name (optional)" maxlength="60"></label>`;
+    body = html`<span class="ctx-hint"><strong>PAT testing</strong>: recording a <strong>${state.patResult === 'fail' ? 'FAIL' : 'PASS'}</strong> for each scan. Pass / fail and tester are set on the PAT testing page.</span>`;
   } else {
     body = html`<span class="ctx-hint">${hint}</span>`;
   }
   mount(el.ctx, body);
 }
 
-const LEVEL = { out: 'ok', return: 'ok', store: 'ok', found: 'ok', pat_pass: 'ok', lookup: 'ok', out_warn: 'warn', warn: 'warn', pat_fail: 'warn', error: 'err', unknown: 'err' };
+const LEVEL = { pat_duplicate: 'warn', out: 'ok', return: 'ok', store: 'ok', found: 'ok', pat_pass: 'ok', lookup: 'ok', out_warn: 'warn', warn: 'warn', pat_fail: 'warn', error: 'err', unknown: 'err' };
 const GLYPH = { ok: '✓', warn: '⚠', err: '✕' };
 
 function renderResult() {
@@ -137,14 +136,16 @@ export function submitScan(barcode) {
 async function doScan(barcode) {
   if (interceptor && (await interceptor(barcode))) return;
   let res;
+  const confirmDuplicate = state.mode === 'pat' && pendingDuplicate === barcode;
   try {
     res = await api.post('/api/scan', {
       barcode, mode: state.mode, rentalId: state.rentalId, containerId: state.containerId,
-      patResult: state.patResult, tester: state.tester,
+      patResult: state.patResult, tester: state.tester, confirmDuplicate,
     });
   } catch (err) {
     res = { ok: false, tone: 'error', message: err.message, barcode };
   }
+  pendingDuplicate = res.patDuplicate ? barcode : null;
   res.at = new Date().toISOString();
   log.unshift(res);
   log.length = Math.min(log.length, 40);
@@ -218,6 +219,10 @@ export function initScanner() {
   document.addEventListener('keydown', onKeyDown, true);
   document.addEventListener('pointerdown', unlockAudio, { once: true });
   document.addEventListener(CHANGED, () => refreshLists());
+  // PAT scanning only happens on the PAT testing page: leaving it goes back to Lookup
+  window.addEventListener('hashchange', () => {
+    if (state.mode === 'pat' && !/^#\/pat(\?|$)/.test(location.hash)) setMode('lookup');
+  });
 
   $('#sb-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -227,7 +232,13 @@ export function initScanner() {
 
   el.modes.addEventListener('click', (e) => {
     const b = e.target.closest('[data-mode]');
-    if (b) { setMode(b.dataset.mode); b.blur(); }
+    if (!b) return;
+    const mode = b.dataset.mode;
+    setMode(mode);
+    b.blur();
+    // Scan OUT needs a rental and Store a container, so go to where you pick one (unless one is already open)
+    if (mode === 'out' && !/^#\/rentals\/\d+/.test(location.hash)) location.hash = '#/rentals';
+    if (mode === 'store' && !/^#\/containers\/\d+/.test(location.hash)) location.hash = '#/containers';
   });
 
   el.ctx.addEventListener('change', (e) => {

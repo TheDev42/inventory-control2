@@ -110,7 +110,7 @@ inventory moves an item into a different group, which has its own picture, wordi
 
 ## Scanning
 
-A USB / Bluetooth barcode scanner works like a keyboard: it types the code and presses Enter. The app listens for that on **every page**, so nothing needs to be focused. (Typing into a form field is left alone.) Use the mode buttons in the bar at the top, or press **Esc** to go back to Lookup:
+A USB / Bluetooth barcode scanner works like a keyboard: it types the code and presses Enter. The app listens for that on **every page**, so nothing needs to be focused. (Typing into a form field is left alone.) The scanner always starts in **Lookup**. Use the mode buttons in the bar at the top, or press **Esc** to go back to Lookup. Pressing **Scan OUT** takes you to the Rentals page and **Store** to the Containers page, so you can pick which one (unless one is already open). PAT testing is not in the bar: it only works on the **PAT testing** page, switches on when you open it and off when you leave:
 
 | Mode | What a scan does |
 |---|---|
@@ -118,7 +118,7 @@ A USB / Bluetooth barcode scanner works like a keyboard: it types the code and p
 | **Scan OUT** | Adds the item to the selected rental. Opening a rental page selects this mode for you. Scanning a *case* puts the case on the rental and adds everything inside it, packed into that case |
 | **Return** | Returns the item to active inventory. Works on any page, no rental needed. Also restores Lost / Disassembled items. Scanning a *case* only marks the **case** as back: its items are **not** returned, so every item has to be scanned in individually (the scan tells you how many are still out) |
 | **Store** | Puts the item in the selected container (opening a container page selects this). Scanning a container barcode switches the target container. If that case has been added to a rental (and not scanned back yet), the item goes out on that rental too, packed in the case. An item that is **out on a rental** is returned and stored in the one scan, so kit coming home can go straight back into its container without a separate Return scan (unless the container is itself out on an active rental: on the same rental the scan packs the item into it, on a different one it is refused) |
-| **PAT test** | Records a pass or fail (chosen in the bar) for today |
+| **PAT test** | Only on the PAT testing page. Records a pass or fail (chosen on that page) for today. If the item was already PAT tested in the last 24 hours, nothing is recorded and a warning sound plays; scan it again straight away to record it anyway |
 
 Each outcome has its own sound (open **Sound** in the bar to hear them all): out, return, store, found, PAT pass, PAT fail, lookup, duplicate/warn, blocked, unknown barcode, and "out but PAT needs attention".
 

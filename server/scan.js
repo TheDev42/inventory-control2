@@ -161,10 +161,23 @@ function scanStore(item, scannedContainer, { containerId }) {
 
 /* ---------- PAT ---------- */
 
-function scanPat(item, container, { patResult, tester }) {
+const RECENT_PAT_MS = 24 * 60 * 60 * 1000;
+
+// `confirmed`: the same barcode was scanned twice in a row, so a second test within 24 hours is meant
+function scanPat(item, container, { patResult, tester, confirmed }) {
   if (container) return result('error', 'Containers are not PAT tested — scan an item');
   if (item.status === 'sold') return soldBlock(item);
   const res = patResult === 'fail' ? 'fail' : 'pass';
+  // Stops duplicate records: a test recorded in the last 24 hours needs the item scanning again before another is saved
+  const recent = get('SELECT * FROM pat_tests WHERE item_id = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1',
+    item.id, new Date(Date.now() - RECENT_PAT_MS).toISOString());
+  if (recent && !confirmed) {
+    const hours = Math.max(0, Math.floor((Date.now() - Date.parse(recent.created_at)) / 3600000));
+    const when = hours < 1 ? 'less than an hour ago' : `${hours} hour${hours === 1 ? '' : 's'} ago`;
+    return result('pat_duplicate',
+      `NOT RECORDED: ${item.barcode} was already PAT tested ${when} (${recent.result.toUpperCase()}). Scan it again to record another ${res.toUpperCase()}`,
+      { item, patDuplicate: true });
+  }
   const fresh = recordPat(item.id, { result: res, tester });
   return result(res === 'pass' ? 'pat_pass' : 'pat_fail',
     `PAT ${res.toUpperCase()}: ${item.barcode} (${describeItem(item)})${res === 'pass' ? ` — next due ${fresh.next_pat_due}` : ' — moved to repair'}`,
@@ -190,6 +203,7 @@ export function handleScan(body) {
     containerId: body.containerId ? Number(body.containerId) : null,
     patResult: body.patResult,
     tester: body.tester,
+    confirmed: body.confirmDuplicate === true,
   };
 
   let out;

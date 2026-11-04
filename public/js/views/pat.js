@@ -7,6 +7,8 @@ const TABS = [
 
 export default async function patView({ el, query, isActive }) {
   let status = TABS.some(([k]) => k === query.get('status')) ? query.get('status') : null;
+  // PAT scanning is only possible on this page, so it is switched on when the page opens (and off when you leave it)
+  setMode('pat');
 
   async function load() {
     const dash = await api.get('/api/dashboard');
@@ -26,9 +28,15 @@ export default async function patView({ el, query, isActive }) {
         <div class="actions" style="justify-content:space-between">
           <span class="live-note"><span class="live-dot"></span>
             <span>${scanning
-              ? html`<strong>PAT scan mode is on.</strong> Scan an item to record a <strong>${scanState.patResult === 'pass' ? 'PASS' : 'FAIL'}</strong> for today${scanState.tester ? html` by ${scanState.tester}` : ''}. Failed items are moved to Repair and blocked from rentals.`
-              : html`Turn on PAT scan mode to test items by scanning their barcodes — pass/fail and tester are set in the scan bar.`}</span></span>
-          <button class="btn ${scanning ? 'secondary' : ''}" data-act="${scanning ? 'stop' : 'start'}">${scanning ? 'Stop PAT scanning' : 'Start PAT scanning'}</button>
+              ? html`<strong>PAT scan mode is on.</strong> Scan an item to record a <strong>${scanState.patResult === 'pass' ? 'PASS' : 'FAIL'}</strong> for today${scanState.tester ? html` by ${scanState.tester}` : ''}. Failed items are moved to Repair and blocked from rentals. An item already tested in the last 24 hours is not recorded again unless you scan it a second time.`
+              : html`PAT scanning is off: scans open the item instead. Turn it on to test items by scanning their barcodes.`}</span></span>
+          <span class="actions">
+            <span class="seg" role="group" aria-label="PAT result">
+              <button type="button" class="seg-btn pass" data-result="pass" aria-pressed="${String(scanState.patResult === 'pass')}">✓ Pass</button>
+              <button type="button" class="seg-btn fail" data-result="fail" aria-pressed="${String(scanState.patResult === 'fail')}">✕ Fail</button>
+            </span>
+            <button class="btn ${scanning ? 'secondary' : ''}" data-act="${scanning ? 'stop' : 'start'}">${scanning ? 'Stop PAT scanning' : 'Start PAT scanning'}</button>
+          </span>
         </div>
       </div>
 
@@ -55,6 +63,8 @@ export default async function patView({ el, query, isActive }) {
   el.onclick = async (e) => {
     const tab = e.target.closest('[data-status]');
     if (tab) { status = tab.dataset.status; load(); return; }
+    const r = e.target.closest('[data-result]');
+    if (r) { scanState.patResult = r.dataset.result; setMode(scanState.mode); load(); return; }
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'start') { setMode('pat'); load(); return; }
     if (act === 'stop') { setMode('lookup'); load(); return; }
@@ -72,5 +82,5 @@ export default async function patView({ el, query, isActive }) {
   };
 
   await load();
-  return { refresh: load, destroy() { el.onclick = null; el.onchange = null; } };
+  return { refresh: load, destroy() { el.onclick = null; el.onchange = null; if (scanState.mode === 'pat') setMode('lookup'); } };
 }
