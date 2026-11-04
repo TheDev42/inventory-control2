@@ -71,7 +71,7 @@ export default async function hireView({ el, query, isActive }) {
   const alsoNames = (row) => row.also.map((a) => `${cap(a.category)} ${a.type}`).join(', ');
   const tile = (scope, key, row) => {
     const expanded = open.has(`${scope}:${key}`);
-    const tickable = combining && scope === 'type';
+    const tickable = combining && scope === 'type' && !row.set; // a linked set is already one item: it cannot be combined
     return html`<div class="hire-tile ${tickable && ticked.has(key) ? 'ticked' : ''}" data-scope="${scope}" data-key="${key}">
       ${tickable ? html`<label class="hire-tick"><input type="checkbox" data-tick="${key}" ${ticked.has(key) ? 'checked' : ''} aria-label="Combine ${row.label}"></label>` : ''}
       <div class="hire-thumb">${row.image
@@ -80,6 +80,7 @@ export default async function hireView({ el, query, isActive }) {
       <div class="hire-body">
         <div class="hire-name">${row.label}${row.section ? html` <span class="chip">${row.section}</span>` : ''}</div>
         ${row.combined ? html`<div class="small-text"><span class="badge st-rental"><span class="ico" aria-hidden="true">⧉</span>Combined</span> <span class="muted">${row.members.map((m) => m.details || m.label).join(' · ')}</span></div>` : ''}
+        ${row.set ? html`<div class="small-text"><span class="badge st-rental"><span class="ico" aria-hidden="true">⇄</span>Linked set</span> <span class="muted">${row.members.map((m) => m.label).join(' + ')}</span></div>` : ''}
         ${row.also?.length ? html`<div class="muted small-text">${row.hide_secondary ? 'Not shown under' : 'Also shown under'} ${alsoNames(row)}</div>` : ''}
         <div class="muted small-text">${scope === 'subcategory'
           ? `${plural(row.kinds, 'kind')} · ${plural(row.total, 'item')}`

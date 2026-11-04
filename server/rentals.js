@@ -1,5 +1,5 @@
 import { all, get, run, tx, nowIso, logEvent, HttpError, nextJobNumber } from './db.js';
-import { STATUS_LABEL, kindKey } from './catalog.js';
+import { STATUS_LABEL, kindKey, packedTowards } from './catalog.js';
 import { itemSelect, getItem, returnItem } from './items.js';
 import { closeContainer } from './containers.js';
 import { rentalKindNeeds, kindShortfallFor } from './kits.js';
@@ -431,9 +431,8 @@ export function requirements(rentalId) {
   const rows = all('SELECT * FROM rental_requirements WHERE rental_id = ? ORDER BY id', rentalId);
   if (!rows.length) return rows;
   const packed = packedCountsByKind(rentalId);
-  // a combined hire-site item (member_keys) is filled by any of its kinds
-  const keysOf = (r) => { try { const k = r.member_keys && JSON.parse(r.member_keys); return Array.isArray(k) && k.length ? k : [r.kind_key]; } catch { return [r.kind_key]; } };
-  return rows.map((r) => ({ ...r, fulfilled: Math.min(r.qty, keysOf(r).reduce((n, k) => n + (packed.get(k) || 0), 0)) }));
+  // a combined hire-site item is filled by any of its kinds, a linked set by complete sets of its parts
+  return rows.map((r) => ({ ...r, fulfilled: Math.min(r.qty, packedTowards(r, packed)) }));
 }
 
 function cleanQty(qty) {

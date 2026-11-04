@@ -131,6 +131,13 @@ function moveKind(oldKey, newKey) {
       run('UPDATE rental_requirements SET member_keys = ? WHERE id = ?', JSON.stringify(keys), r.id);
     } catch { /* not JSON: leave it */ }
   }
+  for (const r of all(`SELECT id, set_keys FROM rental_requirements WHERE set_keys LIKE ?`, `%${oldKey}%`)) {
+    try {
+      const parts = {};
+      for (const [k, n] of Object.entries(JSON.parse(r.set_keys))) { const nk = k === oldKey ? newKey : k; parts[nk] = (parts[nk] || 0) + n; }
+      run('UPDATE rental_requirements SET set_keys = ? WHERE id = ?', JSON.stringify(parts), r.id);
+    } catch { /* not JSON: leave it */ }
+  }
 }
 
 // body: { fields: the edited details, resolutions: { field: 'all' | 'matching' | 'skip' }, merge: true }

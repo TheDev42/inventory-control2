@@ -232,6 +232,46 @@ export function overviewSets(ownerFilter) {
   return { lines: [...lines.values()], memberIds };
 }
 
+/* ---------- hire site: linked sets listed as one item ---------- */
+
+// The key a kind of linked set is known by on the hire site: "s-" + 16 hex characters, from what is in it
+export const setKeyOf = (signature) => `s-${kindKey({ category: 'set', type: signature })}`;
+
+// Every kind of linked set, for the hire catalogue. Identical sets (the same kinds of item) share one listing; a set
+// is free only when none of its items is busy (`busyIds`: items that cannot go out for the dates asked about).
+// `set_keys` is how many of each kind one set is made of, so a booking can tell when a whole set has been packed.
+export function hireSets(busyIds) {
+  const items = all(`${itemSelect()} WHERE i.status != 'sold'`);
+  const index = kindIndex();
+  const memberIds = new Set();
+  const lines = new Map();
+  for (const order of buildSets(items)) {
+    for (const x of order) memberIds.add(x.it.id);
+    const set = describeSet(order, index);
+    const setKeys = {};
+    for (const m of set.members) setKeys[m.product_key] = (setKeys[m.product_key] || 0) + 1;
+    const signature = Object.keys(setKeys).sort().map((k) => `${k}x${setKeys[k]}`).join(',');
+    let line = lines.get(signature);
+    if (!line) {
+      const kinds = new Map();
+      for (const m of set.members) {
+        const k = kinds.get(m.product_key);
+        if (k) k.count++;
+        else kinds.set(m.product_key, { key: m.product_key, name: m.label, details: index.get(m.product_key)?.details ?? null, count: 1 });
+      }
+      line = {
+        key: setKeyOf(signature), category: set.root.category, type: set.root.type, name: setLabel(set),
+        set_keys: setKeys, parts: set.members.length, total: 0, available: 0,
+        members: [...kinds.values()].map((k) => ({ key: k.key, label: k.count > 1 ? `${k.count} × ${k.name}` : k.name, details: k.details })),
+      };
+      lines.set(signature, line);
+    }
+    line.total++;
+    if (!set.members.some((m) => busyIds.has(m.id))) line.available++;
+  }
+  return { lines: [...lines.values()], memberIds };
+}
+
 /* ---------- rentals: child categories that a job still needs ---------- */
 
 // For the rental page. `links`: extra parent → child links so that lines filling a parent's child category are

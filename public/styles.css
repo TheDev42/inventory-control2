@@ -449,9 +449,11 @@ a.kpi[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px 
 .link-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); }
 .link-list li .grow { flex: 1; min-width: 0; }
 .link-list li.kind-link { background: color-mix(in srgb, var(--accent) 8%, var(--surface-2)); }
-.kind-form { display: grid; gap: 8px; margin-top: 10px; padding: 10px; border: 1px dashed var(--line); border-radius: 8px; }
-.kind-form .inline-form { flex-wrap: wrap; }
-.kind-form select, .kind-form input { max-width: 100%; }
+.kind-form { display: grid; gap: 8px; width: 100%; min-width: 0; box-sizing: border-box; margin-top: 2px; padding: 10px; border: 1px dashed var(--line); border-radius: 8px; }
+.kind-form .inline-form { flex-wrap: wrap; min-width: 0; }
+/* the kind list is as wide as its longest name otherwise, which pushes the box out of the card */
+.kind-form select { flex: 1 1 140px; min-width: 0; width: 100%; max-width: 100%; text-overflow: ellipsis; }
+.kind-form select[name=kind_key] { flex-basis: 100%; }
 .req-qty-sm { width: 64px; }
 .set-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
 .set-list li { padding-left: calc(var(--depth, 0) * 22px); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

@@ -5,8 +5,9 @@
    pictures and about-text an admin adds, and the hire requests customers send in. */
 import crypto from 'node:crypto';
 import { all, get, run, tx, db, nowIso, today, logEvent, HttpError, ensureColumn } from './db.js';
-import { cap, formatOutputs, kindKey } from './catalog.js';
+import { cap, formatOutputs, kindKey, packedTowards } from './catalog.js';
 import { createRental as createRentalRow } from './rentals.js';
+import { hireSets } from './kits.js';
 import { categoryOrder } from './categories.js';
 
 db.exec(`
@@ -100,6 +101,9 @@ const bySortOrder = (fallback) => (a, b) => {
 export const groupKey = (id) => `g-${id}`;
 const groupIdOf = (key) => (/^g-\d{1,9}$/.test(String(key)) ? Number(String(key).slice(2)) : null);
 const ITEM_KEY = /^(?:[a-f0-9]{16}|g-\d{1,9})$/;
+// A linked set's key: "s-" + 16 hex characters (kits.js setKeyOf). It has a picture and wording like any item, but
+// cannot be put in a combined item.
+const SET_KEY = /^s-[a-f0-9]{16}$/;
 
 // A sub-category is a category/type pair: "power-cable", "lighting-light".
 export const subSlug = (category, type) =>
@@ -116,7 +120,7 @@ function stockRows(startDate, endDate) {
   if (isDate(startDate) && isDate(endDate)) {
     const t = today(); // generated here, never user input, so it is safe to inline
     return all(
-      `SELECT i.category, i.type, i.category2, i.type2, i.name, i.male_connector, i.female_connector, i.input_connector, i.outputs, i.length_m,
+      `SELECT i.id, i.category, i.type, i.category2, i.type2, i.name, i.male_connector, i.female_connector, i.input_connector, i.outputs, i.length_m,
          (i.status IN ('lost','disassembled','repair')
           OR EXISTS (SELECT 1 FROM rental_items ri JOIN rentals r ON r.id = ri.rental_id
                      WHERE ri.item_id = i.id AND ri.outcome IS NULL AND r.status = 'active'
@@ -128,7 +132,7 @@ function stockRows(startDate, endDate) {
     );
   }
   return all(
-    `SELECT category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, length_m,
+    `SELECT id, category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, length_m,
        (status != 'in_stock') AS busy
      FROM items WHERE status != 'sold' ORDER BY id`
   );
@@ -142,7 +146,7 @@ function stockRows(startDate, endDate) {
 function reservedByKind(startDate, endDate) {
   const reserved = new Map();
   const reqRows = all(
-    `SELECT rq.rental_id, rq.kind_key, rq.member_keys, rq.qty
+    `SELECT rq.rental_id, rq.kind_key, rq.member_keys, rq.set_keys, rq.qty
      FROM rental_requirements rq JOIN rentals r ON r.id = rq.rental_id
      WHERE r.status = 'active' AND (r.start_date IS NULL OR r.start_date <= ?) AND (r.end_date IS NULL OR r.end_date >= ?)`,
     endDate, startDate
@@ -163,7 +167,7 @@ function reservedByKind(startDate, endDate) {
   }
   for (const rq of reqRows) {
     // a combined item's requirement is filled by any of its kinds, and is reserved against the combined item
-    const packed = requirementKeys(rq).reduce((n, k) => n + (packedByRental.get(rq.rental_id)?.get(k) || 0), 0);
+    const packed = packedTowards(rq, packedByRental.get(rq.rental_id) || new Map());
     const outstanding = Math.max(0, rq.qty - packed);
     if (outstanding) reserved.set(rq.kind_key, (reserved.get(rq.kind_key) || 0) + outstanding);
   }
@@ -197,7 +201,11 @@ export function detailLine(g) {
 function groupTypes(startDate, endDate) {
   const dated = isDate(startDate) && isDate(endDate);
   const groups = new Map();
-  for (const r of stockRows(startDate, endDate)) {
+  const rows = stockRows(startDate, endDate);
+  // items linked together (pairs and children) are hired as one set, so they are not listed on their own
+  const sets = hireSets(new Set(rows.filter((r) => r.busy).map((r) => r.id)));
+  for (const r of rows) {
+    if (sets.memberIds.has(r.id)) continue;
     const key = kindKey(r);
     let g = groups.get(key);
     if (!g) {
@@ -246,6 +254,7 @@ function groupTypes(startDate, endDate) {
     return out;
   });
   list.push(...combinedItems(list, metaByKey, reservedKinds || new Map(), extras));
+  list.push(...setItems(sets.lines, metaByKey, reservedKinds || new Map(), extras));
   list.sort(bySortOrder((a, b) => cmpStr(a.label, b.label) || (a.length_m ?? 0) - (b.length_m ?? 0)));
   return list;
 }
@@ -299,6 +308,22 @@ function combinedItems(kinds, metaByKey, reserved, extras) {
     });
   }
   return out;
+}
+
+// Linked sets as hire items: one listing per kind of set, free only when every part of a set is free, less any
+// bookings of the set that have not been packed yet. "Includes" lists what is in one.
+function setItems(lines, metaByKey, reserved, extras) {
+  return lines.map((s) => {
+    const meta = metaByKey.get(s.key);
+    return {
+      key: s.key, set: true, category: s.category, type: s.type, subcategory: subSlug(s.category, s.type), also: [],
+      name: s.name, male_connector: null, female_connector: null, input_connector: null, outputs: null, length_m: null,
+      total: s.total, available: Math.max(0, s.available - (reserved.get(s.key) || 0)),
+      label: (meta?.label || s.name).trim(), about: meta?.about || null, section: meta?.section || null,
+      sort_order: meta?.sort_order ?? null, hide_secondary: !!meta?.hide_secondary, image: !!meta?.has_image, extra_images: extras.get(s.key) || [],
+      details: `Set of ${s.parts} items`, members: s.members, set_keys: s.set_keys,
+    };
+  });
 }
 
 // The sub-category tiles on the hire home page.
@@ -451,7 +476,7 @@ function extraImageIds() {
 export const getExtraImage = (id) => get('SELECT image, image_mime, created_at FROM hire_images WHERE id = ?', id);
 
 export function addExtraImage(key, image, imageMime) {
-  if (!ITEM_KEY.test(String(key))) throw new HttpError(400, 'Invalid key');
+  if (!ITEM_KEY.test(String(key)) && !SET_KEY.test(String(key))) throw new HttpError(400, 'Invalid key');
   if (!IMAGE_MIMES[imageMime]) throw new HttpError(400, 'Pictures must be PNG, JPEG or WebP');
   if (image.length > 2_000_000) throw new HttpError(413, 'Picture is too big (2 MB max)');
   const have = get('SELECT COUNT(*) AS n FROM hire_images WHERE key = ?', key).n;
@@ -481,6 +506,7 @@ export function combineKinds(name, keys) {
   if (!Array.isArray(keys)) throw new HttpError(400, 'Tick the items to combine');
   const list = [...new Set(keys.map(String))];
   if (list.length < 2) throw new HttpError(400, 'Tick at least two items to combine');
+  if (list.some((k) => SET_KEY.test(k))) throw new HttpError(400, 'A linked set cannot be combined with other items');
   if (list.length > 200 || list.some((k) => !ITEM_KEY.test(k))) throw new HttpError(400, 'Invalid item');
   const nm = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
   const now = nowIso();
@@ -574,10 +600,11 @@ export function createRequest(body = {}) {
     byKey.set(t.key, {
       key: t.key, label: t.label, details: t.details, qty, available: t.available,
       // a combined item is printed on the hire sheet under its own name
-      category: t.category, type: t.type, name: t.combined ? t.label : t.name,
+      category: t.category, type: t.type, name: t.combined || t.set ? t.label : t.name,
       male_connector: t.male_connector, female_connector: t.female_connector,
       input_connector: t.input_connector, outputs: t.outputs, length_m: t.length_m,
       member_keys: t.combined ? JSON.stringify(t.members.map((m) => m.key)) : null,
+      set_keys: t.set ? JSON.stringify(t.set_keys) : null,
     });
   }
   const clean = [...byKey.values()];
@@ -610,10 +637,10 @@ export function createRequest(body = {}) {
     for (const l of clean) {
       run(
         `INSERT INTO rental_requirements (rental_id, kind_key, label, details, qty, category, type, name,
-           male_connector, female_connector, input_connector, outputs, length_m, member_keys, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           male_connector, female_connector, input_connector, outputs, length_m, member_keys, set_keys, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         rental.id, l.key, l.label, l.details, l.qty, l.category, l.type, l.name,
-        l.male_connector, l.female_connector, l.input_connector, l.outputs, l.length_m ?? null, l.member_keys, nowIso()
+        l.male_connector, l.female_connector, l.input_connector, l.outputs, l.length_m ?? null, l.member_keys, l.set_keys, nowIso()
       );
     }
 
@@ -668,6 +695,15 @@ export function requestPdfData(reference) {
   // Replacement cost of each kind: the newest item of it that has one recorded
   const replacement = new Map();
   for (const it of all('SELECT * FROM items WHERE replacement_cost IS NOT NULL ORDER BY id')) replacement.set(kindKey(it), it.replacement_cost);
+  // a linked set's replacement cost is its parts' added up (unknown if any part has none recorded)
+  const setReplacement = (r) => {
+    if (!r.set_keys) return null;
+    try {
+      const parts = Object.entries(JSON.parse(r.set_keys));
+      if (!parts.every(([k]) => replacement.has(k))) return null;
+      return parts.reduce((s, [k, n]) => s + replacement.get(k) * n, 0);
+    } catch { return null; }
+  };
   const items = [];
   for (const r of reqRows) {
     for (let i = 0; i < r.qty; i++) {
@@ -675,7 +711,7 @@ export function requestPdfData(reference) {
         category: r.category, type: r.type, name: r.name,
         male_connector: r.male_connector, female_connector: r.female_connector,
         input_connector: r.input_connector, outputs: r.outputs, length_m: r.length_m,
-        replacement_cost: replacement.get(r.kind_key) ?? null,
+        replacement_cost: setReplacement(r) ?? replacement.get(r.kind_key) ?? null,
       });
     }
   }

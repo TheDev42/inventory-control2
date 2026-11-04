@@ -107,6 +107,25 @@ export const formatOutputs = (list, sep = ', ') => parseOutputs(list).map((o) =>
 
 export const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : '');
 
+/* ---------- kit requirements: how much of one is packed ---------- */
+
+// `packed`: Map of kind key -> how many of that kind are out on the rental. A requirement is filled by its own kind,
+// by any of a combined hire-site item's kinds (member_keys), or, for a linked set (set_keys, { kind: count }), one
+// for every complete set of parts.
+export function packedTowards(rq, packed) {
+  if (rq.set_keys) {
+    try {
+      const parts = Object.entries(JSON.parse(rq.set_keys));
+      if (parts.length) return Math.min(...parts.map(([k, n]) => Math.floor((packed.get(k) || 0) / Math.max(1, Number(n) || 1))));
+    } catch { /* fall through */ }
+  }
+  let keys = [rq.kind_key];
+  if (rq.member_keys) {
+    try { const k = JSON.parse(rq.member_keys); if (Array.isArray(k) && k.length) keys = k.map(String); } catch { /* own kind only */ }
+  }
+  return keys.reduce((n, k) => n + (packed.get(k) || 0), 0);
+}
+
 /* ---------- "kind" hashing: groups identical items (same grouping the Stock overview and the hire
    site both use — category, type, description, connectors, length), so a rental's quantity
    requirements, the hire catalogue and the Stock overview can all refer to the same group by one key. ---------- */

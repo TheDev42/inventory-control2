@@ -203,6 +203,7 @@ ensureColumn('items', 'weight_kg', 'REAL'); // what one of it weighs, in kg — 
 ensureColumn('rentals', 'ended_at', 'TEXT'); // set when the job is marked as ended: still active, but kit can only come back
 ensureColumn('rental_requirements', 'member_keys', 'TEXT'); // JSON list of kind keys: a combined hire-site item, filled by any of them
 ensureColumn('items', 'power_w', 'REAL'); // what one of it draws when running, in watts — added up into a rental's power total
+ensureColumn('rental_requirements', 'set_keys', 'TEXT'); // JSON { kind key: count }: a linked set booked from the hire site, filled by complete sets
 ensureColumn('items', 'replacement_cost', 'REAL'); // what it would cost to replace, in GBP — printed on the hire sheets
 
 // A short-lived version wrote job numbers as JOB0001; put any of those back to JOB-0001

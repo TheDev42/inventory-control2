@@ -98,6 +98,7 @@ unscanned stock before either of them has actually been packed.
     add them to it. Customers see one item whose free count is the total of its kinds and book a quantity of it;
     on the rental that becomes one kit requirement that any mix of those kinds fills. A combined item has its own
     picture and wording; *Take out* removes one kind from it and *Split up* lists them all separately again.
+  - **Linked sets** (items joined by pair or child links, see *Linked kit*) are listed on the site as one item, e.g. "Shure TX + Shure RX", with an *Includes* list; their parts are not listed on their own. A set is free only when every part of it is free for the dates. Booking one puts one kit requirement on the rental, which counts as packed once every part of a set is scanned onto it. A set gets its own picture and wording, but cannot be put in a combined item
   - **Reorder** switches the lists into Move up / Move down order, and (for item kinds) lets you type a
     **section** such as "16A" or "32A" that groups it on the public page. Changes save as you make them.
 - **Bookings** is the history: dates, client, who booked it, what they asked for, and a link to the rental

@@ -135,12 +135,12 @@ export default async function itemView({ el, args, isActive }) {
               </select>
               <input name="barcode" type="text" inputmode="numeric" placeholder="Barcode (scan or type)" aria-label="The other item's barcode" required style="max-width:180px">
               <button class="btn secondary" type="submit" data-link-submit>Link</button>
-              <div class="kind-form" data-kind-form hidden style="flex-basis:100%">
+              <div class="kind-form" data-kind-form hidden style="flex:1 1 100%">
                 <span class="muted small-text">Choose the kind of item, or scan any one of its barcodes into the box above and its kind is picked for you.</span>
                 <div class="inline-form">
                   <select name="kind_category" aria-label="Category"><option value="">Any category</option>${Object.keys(app.meta.catalog).map((c) => html`<option value="${c}">${cap(c)}</option>`)}</select>
                   <select name="kind_type" aria-label="Sub-category"><option value="">Any sub-category</option></select>
-                  <select name="kind_key" aria-label="Kind of item" style="min-width:220px"><option value="">Loading…</option></select>
+                  <select name="kind_key" aria-label="Kind of item"><option value="">Loading…</option></select>
                   <label class="ctx-field">Quantity <input name="kind_qty" type="number" min="1" max="99" value="1" class="req-qty-sm" aria-label="How many"></label>
                 </div>
               </div>
