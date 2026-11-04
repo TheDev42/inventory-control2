@@ -33,6 +33,7 @@ const FIELD_LABEL = {
   category: 'Category', type: 'Type', second: 'Second category', name: 'Description', male_connector: 'Male end',
   female_connector: 'Female end', input_connector: 'Input connector', outputs: 'Outputs', length_m: 'Length',
   pat_required: 'PAT required', pat_interval_months: 'PAT interval', cost: 'Cost', weight_kg: 'Weight', power_w: 'Power consumption',
+  replacement_cost: 'Replacement cost',
 };
 const fieldValue = (field, v) => {
   if (field === 'pat_required') return v ? 'Yes' : 'No';
@@ -40,7 +41,7 @@ const fieldValue = (field, v) => {
   if (field === 'weight_kg') return `${v} kg`;
   if (field === 'power_w') return `${v} W`;
   if (field === 'length_m') return `${v} m`;
-  if (field === 'cost') return fmtMoney(v);
+  if (field === 'cost' || field === 'replacement_cost') return fmtMoney(v);
   if (field === 'pat_interval_months') return `${v} months`;
   if (field === 'outputs') return outputsOf({ outputs: v }).map((o) => `${o.qty}× ${o.connector}`).join(', ') || '(none)';
   return String(v);
@@ -111,8 +112,8 @@ export default async function productView({ el, args, isActive }) {
       ${editing ? html`<form id="product-form" class="card" style="margin-top:16px" autocomplete="off">
         <h2>Edit product</h2>
         <p class="muted">Whatever you change here is changed on <strong>all ${plural(items.length, 'item')}</strong> of this product${c.sold ? ' (sold ones included)' : ''}. Anything you leave alone stays exactly as it is on each item. Owner and location belong to each item, so change those on the item itself.</p>
-        ${['weight_kg', 'power_w', 'cost'].some((f) => spread[f].min !== spread[f].max) ? html`<div class="notice warn" style="margin-bottom:12px">Not every item has the same
-          ${[['weight_kg', 'weight', (v) => `${v} kg`], ['power_w', 'power', (v) => `${v} W`], ['cost', 'cost', fmtMoney]].filter(([f]) => spread[f].min !== spread[f].max)
+        ${['weight_kg', 'power_w', 'cost', 'replacement_cost'].some((f) => spread[f].min !== spread[f].max) ? html`<div class="notice warn" style="margin-bottom:12px">Not every item has the same
+          ${[['weight_kg', 'weight', (v) => `${v} kg`], ['power_w', 'power', (v) => `${v} W`], ['cost', 'cost', fmtMoney], ['replacement_cost', 'replacement cost', fmtMoney]].filter(([f]) => spread[f].min !== spread[f].max)
             .map(([f, name, fmt], i, list) => html`${i ? (i === list.length - 1 ? ' or ' : ', ') : ''}<strong>${name}</strong> (${fmt(spread[f].min)} – ${fmt(spread[f].max)})`)}.
           The box shows the newest item's. Leave it as it is to keep each item's own; change it and you'll be asked which items to change.</div>` : ''}
         ${itemFields(t, { barcode: false, unitFields: false })}
@@ -165,6 +166,7 @@ export default async function productView({ el, args, isActive }) {
             <dt>Weight</dt><dd>${spreadText(spread.weight_kg, (v) => `${v} kg`)}</dd>
             <dt>Power</dt><dd>${spreadText(spread.power_w, (v) => `${v} W`)}</dd>
             <dt>Cost</dt><dd>${spreadText(spread.cost, fmtMoney)}</dd>
+            <dt>Replacement cost</dt><dd>${spreadText(spread.replacement_cost, fmtMoney)}</dd>
             <dt>PAT</dt><dd>${t.pat_required ? `Required, every ${t.pat_interval_months || 12} months` : 'Not required'}</dd>
           </dl>
           <p class="muted small-text" style="margin:14px 0 0">New items of this product are given these details (taken from the most recently added one). Edit an item to change it; changing its description, type, connectors or length moves it to a different product.</p>

@@ -85,6 +85,9 @@ export function itemFields(item = {}, { barcode = true, containers = [], isNew =
       <div class="field"><label for="f-cost">Cost (£)</label>
         <input id="f-cost" name="cost" type="number" step="0.01" min="0" value="${item.cost ?? ''}" placeholder="e.g. 45.00">
         <span class="hint">What it cost to buy. Only shown on this item's Details tab — never in the inventory list.</span></div>
+      <div class="field"><label for="f-replacement">Replacement cost (£)</label>
+        <input id="f-replacement" name="replacement_cost" type="number" step="0.01" min="0" value="${item.replacement_cost ?? ''}" placeholder="e.g. 60.00">
+        <span class="hint">What it would cost to replace if it was lost or broken. Printed on the internal and client hire sheets.</span></div>
       <div class="field"><label for="f-weight">Weight (kg)</label>
         <input id="f-weight" name="weight_kg" type="number" step="0.01" min="0" value="${item.weight_kg ?? ''}" placeholder="e.g. 2.5">
         <span class="hint">What one of these weighs. Added up into the NET weight printed on a case label.</span></div>
@@ -110,7 +113,7 @@ export function fillItemFields(box, t) {
   const toggle = box.querySelector('[data-toggle-second]');
   if (toggle) toggle.textContent = showSecond ? SECOND_REMOVE : SECOND_ADD;
   if (showSecond) { cat2.value = t.category2; fire(cat2); f('type2').value = t.type2 || ''; }
-  for (const n of ['name', 'male_connector', 'female_connector', 'input_connector', 'length_m', 'cost', 'weight_kg', 'power_w']) {
+  for (const n of ['name', 'male_connector', 'female_connector', 'input_connector', 'length_m', 'cost', 'replacement_cost', 'weight_kg', 'power_w']) {
     if (f(n)) f(n).value = t[n] ?? '';
   }
   f('pat_required').checked = !!t.pat_required;
@@ -239,6 +242,7 @@ export function readItemFields(root) {
   if (v('barcode')) out.barcode = v('barcode').value.trim();
   if (v('container_id')) out.container_id = v('container_id').value;
   if (v('cost')) out.cost = v('cost').value;
+  if (v('replacement_cost')) out.replacement_cost = v('replacement_cost').value;
   if (v('weight_kg')) out.weight_kg = v('weight_kg').value;
   if (v('power_w')) out.power_w = v('power_w').value;
   return out;

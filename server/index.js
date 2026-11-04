@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { all, db, DATA_DIR, HttpError, today } from './db.js';
-import { CONNECTOR_SUGGESTIONS, STATUSES, STATUS_LABEL, PAT_STATUSES, BARCODE_DIGITS, OWNERS, OWNER_LABEL, formatOutputs } from './catalog.js';
+import { CONNECTOR_SUGGESTIONS, STATUSES, STATUS_LABEL, PAT_STATUSES, BARCODE_DIGITS, OWNERS, OWNER_LABEL, formatOutputs, kindKey } from './catalog.js';
 import * as items from './items.js';
 import * as rentals from './rentals.js';
 import * as containers from './containers.js';
@@ -16,6 +16,7 @@ import { writeLabelPdf, code128B } from './label.js';
 import * as hire from './hire.js';
 import * as categories from './categories.js';
 import * as products from './products.js';
+import * as kits from './kits.js';
 import { createHireApp } from './hire-server.js';
 
 const app = express();
@@ -75,7 +76,8 @@ app.get('/api/meta', (_req, res) => {
 });
 
 app.get('/api/dashboard', (_req, res) => res.json(dashboard()));
-app.get('/api/overview', (req, res) => res.json(overview(req.query.owner)));
+// ?sets=1: linked kit (pairs and children) is listed as one line per set instead of one per item
+app.get('/api/overview', (req, res) => res.json(overview(req.query.owner, { withSets: req.query.sets === '1' })));
 
 /* ---------- categories and their sub-categories (item types) ---------- */
 app.get('/api/categories', (_req, res) => res.json(categories.listCategories()));
@@ -90,13 +92,15 @@ app.post('/api/scan', (req, res) => res.json(handleScan(req.body)));
 
 /* ---------- items ---------- */
 app.get('/api/items', (req, res) => res.json(items.listItems(req.query)));
+// The highest number barcode in use (items and containers) and the next one after it
+app.get('/api/items/highest-barcode', (_req, res) => res.json(items.highestBarcode()));
 
 app.get('/api/items/export.csv', (req, res) => {
   const { items: rows } = items.listItems({ ...req.query, limit: 1000, offset: 0 });
   const total = items.listItems({ ...req.query, limit: 1 }).total;
   let list = rows;
   for (let off = 1000; off < total; off += 1000) list = list.concat(items.listItems({ ...req.query, limit: 1000, offset: off }).items);
-  const cols = ['barcode', 'category', 'type', 'category2', 'type2', 'name', 'male_connector', 'female_connector', 'input_connector', 'outputs', 'length_m', 'weight_kg', 'power_w', 'status', 'owner',
+  const cols = ['barcode', 'category', 'type', 'category2', 'type2', 'name', 'male_connector', 'female_connector', 'input_connector', 'outputs', 'length_m', 'weight_kg', 'power_w', 'replacement_cost', 'status', 'owner',
     'rental_name', 'container_name', 'location', 'pat_required', 'pat_status', 'last_pat_date', 'next_pat_due'];
   // Guard against spreadsheet formula injection in text cells
   const cell = (v) => {
@@ -114,14 +118,23 @@ app.post('/api/items/bulk', (req, res) => res.json(items.bulkCreate(req.body?.it
 app.post('/api/items/owner', (req, res) => res.json(items.setOwner(req.body?.itemIds, req.body?.owner)));
 // Set the cost of many items at once
 app.post('/api/items/cost', (req, res) => res.json(items.setCost(req.body?.itemIds, req.body?.cost)));
+// Set the replacement cost of many items at once
+app.post('/api/items/replacement-cost', (req, res) => res.json(items.setReplacementCost(req.body?.itemIds, req.body?.cost)));
 // Set the weight (kg) of many items at once
 app.post('/api/items/weight', (req, res) => res.json(items.setWeight(req.body?.itemIds, req.body?.weight)));
 // Set the power consumption (W) of many items at once
 app.post('/api/items/power', (req, res) => res.json(items.setPower(req.body?.itemIds, req.body?.power)));
 app.post('/api/items', (req, res) => res.status(201).json(items.createItem(req.body || {})));
 // null (not a 404) when the barcode is unknown, so the UI can check without a console error
-app.get('/api/items/lookup/:barcode', (req, res) => res.json(items.getItemByBarcode(req.params.barcode) || null));
-app.get('/api/items/:id', (req, res) => res.json(items.itemDetail(id(req))));
+app.get('/api/items/lookup/:barcode', (req, res) => {
+  const item = items.getItemByBarcode(req.params.barcode);
+  res.json(item ? { ...item, product_key: kindKey(item) } : null);
+});
+app.get('/api/items/:id', (req, res) => {
+  const detail = items.itemDetail(id(req));
+  // its child categories (any item of a kind), and the whole linked set it is part of, if any
+  res.json({ ...detail, kind_links: kits.kindLinksOf(detail.item.id), set: kits.setOf(detail.item.id) });
+});
 app.put('/api/items/:id', (req, res) => res.json(items.updateItem(id(req), req.body || {})));
 app.delete('/api/items/:id', (req, res) => { items.deleteItem(id(req)); res.json({ ok: true }); });
 app.post('/api/items/:id/marker', (req, res) => res.json(items.setMarker(id(req), req.body?.status, req.body?.note)));
@@ -132,6 +145,10 @@ app.post('/api/items/:id/unstore', (req, res) => res.json(containers.unstoreItem
 // Linked kit: pairs (both needed) and children (accessories that go out with the item)
 app.post('/api/items/:id/links', (req, res) => res.status(201).json(items.addLink(id(req), req.body || {})));
 app.delete('/api/items/:id/links/:linkId', (req, res) => res.json(items.removeLink(id(req), parseInt(req.params.linkId, 10))));
+// Child categories: any `qty` items of a kind (body: { kindKey } or { barcode } of any item of that kind, and qty)
+app.post('/api/items/:id/kind-links', (req, res) => res.status(201).json(kits.addKindLink(id(req), req.body || {})));
+app.put('/api/items/:id/kind-links/:linkId', (req, res) => res.json(kits.updateKindLink(id(req), parseInt(req.params.linkId, 10), req.body?.qty)));
+app.delete('/api/items/:id/kind-links/:linkId', (req, res) => res.json(kits.removeKindLink(id(req), parseInt(req.params.linkId, 10))));
 app.post('/api/items/:id/return', (req, res) => {
   const item = items.getItem(id(req));
   if (!item) throw new HttpError(404, 'Item not found');

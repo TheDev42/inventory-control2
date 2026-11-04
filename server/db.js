@@ -163,6 +163,24 @@ CREATE TABLE IF NOT EXISTS item_links (
 );
 CREATE INDEX IF NOT EXISTS idx_links_parent ON item_links(parent_id);
 CREATE INDEX IF NOT EXISTS idx_links_child ON item_links(child_id);
+
+-- A "child category": an accessory that can be ANY item of a kind (product), not one particular barcode — e.g. a
+-- speaker needs any 1 of the 2 m IEC leads. kind_key is the same hash the Stock overview and kit requirements use
+-- (catalog.js kindKey); the label/category/type columns are a snapshot of the kind, for when none of it is left.
+CREATE TABLE IF NOT EXISTS item_kind_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  parent_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  kind_key TEXT NOT NULL,
+  qty INTEGER NOT NULL DEFAULT 1,
+  label TEXT,
+  details TEXT,
+  category TEXT,
+  type TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (parent_id, kind_key)
+);
+CREATE INDEX IF NOT EXISTS idx_kind_links_parent ON item_kind_links(parent_id);
+CREATE INDEX IF NOT EXISTS idx_kind_links_kind ON item_kind_links(kind_key);
 `);
 
 // Databases created by older versions are upgraded in place (columns are only ever added).
@@ -185,6 +203,7 @@ ensureColumn('items', 'weight_kg', 'REAL'); // what one of it weighs, in kg — 
 ensureColumn('rentals', 'ended_at', 'TEXT'); // set when the job is marked as ended: still active, but kit can only come back
 ensureColumn('rental_requirements', 'member_keys', 'TEXT'); // JSON list of kind keys: a combined hire-site item, filled by any of them
 ensureColumn('items', 'power_w', 'REAL'); // what one of it draws when running, in watts — added up into a rental's power total
+ensureColumn('items', 'replacement_cost', 'REAL'); // what it would cost to replace, in GBP — printed on the hire sheets
 
 // A short-lived version wrote job numbers as JOB0001; put any of those back to JOB-0001
 db.exec(`UPDATE rentals SET job_number = 'JOB-' || SUBSTR(job_number, 4) WHERE job_number GLOB 'JOB[0-9]*'`);

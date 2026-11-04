@@ -147,15 +147,26 @@ export default async function rentalView({ el, args, isActive }) {
               : st === 'lost' && it.outcome === null ? html`<button class="btn secondary small" data-return="${it.id}">Found</button>` : ''}</td>
           </tr>`;
     };
-    // Linked kit that should be on the job but isn't: a greyed line where it belongs, with a quick way to add it
-    const ghostRow = ({ ghost: m, depth, rel }) => html`<tr class="ln-ghost ${depth ? 'ln-nested' : ''}">
+    // A child category the job still needs more of: "any 2 × IEC lead", with a button that adds that many from stock
+    const addKindButton = (m) => (m.stock_ids.length
+      ? html`<button class="btn secondary small" type="button" data-add-ids="${m.stock_ids.join(',')}" title="Adds ${plural(m.stock_ids.length, 'in-stock item')} of this kind">Add ${m.stock_ids.length} to job</button>` : '');
+    const kindGhostRow = ({ ghost: m, depth }) => html`<tr class="ln-ghost ${depth ? 'ln-nested' : ''}">
             <td class="ck"></td>
-            <td class="ln-bc" style="--depth:${depth}"><span class="link-mark" aria-hidden="true">${rel === 'pair' ? '⇄' : '↳'}</span><a class="barcode" href="#/items/${m.id}">${m.barcode}</a></td>
-            <td><div class="cell-main">${itemTitle(m)}</div>${m.name ? html`<div class="cell-sub">${m.name}</div>` : ''}</td>
-            <td><span class="badge pat-soon"><span class="ico">▲</span>Not scanned onto this job</span><div class="cell-sub">${rel === 'pair' ? 'Its pair' : 'Accessory'} · ${whereIs(m)}</div></td>
+            <td class="ln-bc" style="--depth:${depth}"><span class="link-mark" aria-hidden="true">↳</span><span class="muted">any ${m.short} ×</span></td>
+            <td><div class="cell-main"><a class="plain-link" href="#/products/${m.kind_key}">${m.label}</a></div>${m.details ? html`<div class="cell-sub">${m.details}</div>` : ''}</td>
+            <td><span class="badge pat-soon"><span class="ico">▲</span>Not scanned onto this job</span><div class="cell-sub">Child category · ${m.have} of ${m.needed} on the job · ${m.available} in stock</div></td>
             <td></td><td></td><td></td>
-            <td class="nowrap right">${m.status === 'in_stock' ? html`<button class="btn secondary small" data-add-linked="${m.id}">Add to job</button>` : ''}</td>
+            <td class="nowrap right">${addKindButton(m)}</td>
           </tr>`;
+    // Linked kit that should be on the job but isn't: a greyed line where it belongs, with a quick way to add it
+    const ghostRow = (row) => (row.ghost.kind === 'kind' ? kindGhostRow(row) : html`<tr class="ln-ghost ${row.depth ? 'ln-nested' : ''}">
+            <td class="ck"></td>
+            <td class="ln-bc" style="--depth:${row.depth}"><span class="link-mark" aria-hidden="true">${row.rel === 'pair' ? '⇄' : '↳'}</span><a class="barcode" href="#/items/${row.ghost.id}">${row.ghost.barcode}</a></td>
+            <td><div class="cell-main">${itemTitle(row.ghost)}</div>${row.ghost.name ? html`<div class="cell-sub">${row.ghost.name}</div>` : ''}</td>
+            <td><span class="badge pat-soon"><span class="ico">▲</span>Not scanned onto this job</span><div class="cell-sub">${row.rel === 'pair' ? 'Its pair' : 'Accessory'} · ${whereIs(row.ghost)}</div></td>
+            <td></td><td></td><td></td>
+            <td class="nowrap right">${row.ghost.status === 'in_stock' ? html`<button class="btn secondary small" data-add-linked="${row.ghost.id}">Add to job</button>` : ''}</td>
+          </tr>`);
 
     mount(el, html`
       <div class="crumbs"><a href="#/rentals">Rentals</a> / ${r.job_number ? html`${r.job_number} · ` : ''}${r.name}</div>
@@ -183,8 +194,10 @@ export default async function rentalView({ el, args, isActive }) {
       </div>
 
       ${missing.length ? html`<div class="notice warn linked-warn" role="alert">
-        <strong>⚠ Linked kit missing from this job: ${plural(missing.length, 'item')}.</strong> These go with something already on it and have not been scanned out yet.
-        <ul>${missing.map((m) => html`<li><a class="barcode" href="#/items/${m.id}">${m.barcode}</a> ${m.name || itemTitle(m)}
+        <strong>⚠ Linked kit missing from this job: ${plural(missing.reduce((n, m) => n + (m.kind === 'kind' ? m.short : 1), 0), 'item')}.</strong> These go with something already on it and have not been scanned out yet.
+        <ul>${missing.map((m) => m.kind === 'kind' ? html`<li>any <strong>${m.short} ×</strong> <a href="#/products/${m.kind_key}">${m.label}</a>${m.details ? html` <span class="muted small-text">${m.details}</span>` : ''}
+          <span class="muted">— child category of ${m.for.map((f, i) => html`${i ? ', ' : ''}<a class="barcode" href="#/items/${f.id}">${f.barcode}</a>`)} · ${m.have} of ${m.needed} on the job · ${m.available} in stock</span>
+          ${addKindButton(m)}</li>` : html`<li><a class="barcode" href="#/items/${m.id}">${m.barcode}</a> ${m.name || itemTitle(m)}
           <span class="muted">— ${m.kind === 'pair' ? 'pair of' : 'accessory of'} ${m.for.map((f, i) => html`${i ? ', ' : ''}<a class="barcode" href="#/items/${f.id}">${f.barcode}</a>`)} · ${whereIs(m)}</span>
           ${m.status === 'in_stock' ? html` <button class="btn secondary small" type="button" data-add-linked="${m.id}">Add to job</button>` : ''}</li>`)}</ul>
       </div>` : ''}
@@ -337,10 +350,12 @@ export default async function rentalView({ el, args, isActive }) {
     }
     const ret = t.closest('[data-return]');
     if (ret) { run(() => api.post(`/api/items/${ret.dataset.return}/return`), 'Returned to stock'); return; }
-    const addLinked = t.closest('[data-add-linked]');
+    const addLinked = t.closest('[data-add-linked], [data-add-ids]');
     if (addLinked) {
       try {
-        const res = await api.post(`/api/rentals/${id}/items`, { itemIds: [Number(addLinked.dataset.addLinked)] });
+        const ids = (addLinked.dataset.addIds || addLinked.dataset.addLinked).split(',').map(Number);
+        const res = await api.post(`/api/rentals/${id}/items`, { itemIds: ids });
+        if (ids.length > 1 && res.added) { toast(`${plural(res.added, 'item')} added to the job${res.skipped.length ? `, ${res.skipped.length} could not go out` : ''}`, res.skipped.length ? 'info' : 'ok'); notifyChanged(); return; }
         if (res.added) toast(`Added to the job${res.warned ? ' (PAT due or never tested)' : ''}`, res.warned ? 'info' : 'ok');
         else toast(`Not added: ${res.skipped[0]?.reason || 'it cannot go out'}`, 'error', 5000);
         notifyChanged();

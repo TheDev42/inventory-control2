@@ -10,7 +10,7 @@ import { detailLine, groupKey } from './hire.js';
 // What a new item of the product starts with: everything that describes the kit, nothing about one particular unit
 const TEMPLATE_FIELDS = [
   'category', 'type', 'category2', 'type2', 'name', 'male_connector', 'female_connector', 'input_connector', 'outputs',
-  'length_m', 'pat_required', 'pat_interval_months', 'cost', 'weight_kg', 'power_w',
+  'length_m', 'pat_required', 'pat_interval_months', 'cost', 'weight_kg', 'power_w', 'replacement_cost',
 ];
 
 const cmpStr = (a, b) => String(a ?? '').localeCompare(String(b ?? ''), 'en', { numeric: true, sensitivity: 'base' });
@@ -87,7 +87,7 @@ export function productDetail(key) {
       about: own?.about || groupMeta?.about || null,
       combined: combined ? { key: groupKey(combined.id), name: combined.name } : null,
     },
-    spread: { weight_kg: spread(live, 'weight_kg'), power_w: spread(live, 'power_w'), cost: spread(live, 'cost') },
+    spread: { weight_kg: spread(live, 'weight_kg'), power_w: spread(live, 'power_w'), cost: spread(live, 'cost'), replacement_cost: spread(live, 'replacement_cost') },
   };
 }
 
@@ -98,9 +98,9 @@ const EDIT_FIELDS = {
   category: ['category'], type: ['type'], second: ['category2', 'type2'], name: ['name'],
   male_connector: ['male_connector'], female_connector: ['female_connector'], input_connector: ['input_connector'],
   outputs: ['outputs'], length_m: ['length_m'], pat_required: ['pat_required'], pat_interval_months: ['pat_interval_months'],
-  cost: ['cost'], weight_kg: ['weight_kg'], power_w: ['power_w'],
+  cost: ['cost'], weight_kg: ['weight_kg'], power_w: ['power_w'], replacement_cost: ['replacement_cost'],
 };
-const NUMERIC = new Set(['length_m', 'pat_interval_months', 'cost', 'weight_kg', 'power_w']);
+const NUMERIC = new Set(['length_m', 'pat_interval_months', 'cost', 'weight_kg', 'power_w', 'replacement_cost']);
 
 // One comparable value per field: numbers as numbers, text ignoring capitals and stray spaces (the way products are grouped)
 function valueOf(field, it) {
@@ -122,6 +122,9 @@ function moveKind(oldKey, newKey) {
   if (!get('SELECT 1 AS x FROM hire_group_members WHERE kind_key = ?', newKey)) run('UPDATE hire_group_members SET kind_key = ? WHERE kind_key = ?', newKey, oldKey);
   else run('DELETE FROM hire_group_members WHERE kind_key = ?', oldKey);
   run('UPDATE rental_requirements SET kind_key = ? WHERE kind_key = ?', newKey, oldKey);
+  // child categories on other items follow the product too (an item that already had the new one keeps its own)
+  run('UPDATE OR IGNORE item_kind_links SET kind_key = ? WHERE kind_key = ?', newKey, oldKey);
+  run('DELETE FROM item_kind_links WHERE kind_key = ?', oldKey);
   for (const r of all(`SELECT id, member_keys FROM rental_requirements WHERE member_keys LIKE ?`, `%${oldKey}%`)) {
     try {
       const keys = [...new Set(JSON.parse(r.member_keys).map((k) => (k === oldKey ? newKey : k)))];

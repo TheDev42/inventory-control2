@@ -91,6 +91,20 @@ function markBarcodeGaps(items) {
   for (const it of numbered) if (Number(it.barcode) > lowest && !prevOf(it).some((code) => used.has(code))) it.gap_before = 1;
 }
 
+// The highest all-number barcode in use (items and containers share the numbering), and the one after it — so you
+// can tell what to put on the next new item. Codes with letters in them (temporary boxes, T0001…) don't count.
+export function highestBarcode() {
+  const top = (table) => get(
+    `SELECT id, barcode FROM ${table} WHERE barcode != '' AND barcode NOT GLOB '*[^0-9]*'
+     ORDER BY CAST(barcode AS INTEGER) DESC, LENGTH(barcode) DESC LIMIT 1`);
+  const item = top('items');
+  const box = top('containers');
+  const best = !box || (item && BigInt(item.barcode) >= BigInt(box.barcode)) ? item && { ...item, kind: 'item' } : { ...box, kind: 'container' };
+  if (!best) return null;
+  const next = String(BigInt(best.barcode) + 1n).padStart(Math.max(best.barcode.length, BARCODE_DIGITS), '0');
+  return { barcode: best.barcode, kind: best.kind, id: best.id, next };
+}
+
 export function listItems(query = {}) {
   const where = [];
   const args = [];
@@ -270,6 +284,8 @@ export function cleanItem(d) {
   if (weight !== null && (!Number.isFinite(Number(weight)) || Number(weight) < 0)) throw new HttpError(400, `Invalid weight "${d.weight_kg}"`);
   const power = str(d.power_w);
   if (power !== null && (!Number.isFinite(Number(power)) || Number(power) < 0)) throw new HttpError(400, `Invalid power consumption "${d.power_w}"`);
+  const replacement = str(d.replacement_cost);
+  if (replacement !== null && (!Number.isFinite(Number(replacement)) || Number(replacement) < 0)) throw new HttpError(400, `Invalid replacement cost "${d.replacement_cost}"`);
   let patRequired;
   if (d.pat_required === undefined || d.pat_required === null || d.pat_required === '') {
     patRequired = !(category === 'SOUND' && type === 'cable') ? 1 : 0; // signal cables don't need PAT
@@ -297,6 +313,7 @@ export function cleanItem(d) {
     cost: cost === null ? null : Number(cost),
     weight_kg: weight === null ? null : Number(weight),
     power_w: power === null ? null : Number(power),
+    replacement_cost: replacement === null ? null : Number(replacement),
   };
 }
 
@@ -306,10 +323,10 @@ function insertItem(c) {
   const ts = nowIso();
   const res = run(
     `INSERT INTO items (barcode, category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, length_m,
-       pat_required, pat_interval_months, container_id, owner, location, cost, weight_kg, power_w, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       pat_required, pat_interval_months, container_id, owner, location, cost, weight_kg, power_w, replacement_cost, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     c.barcode, c.category, c.type, c.category2, c.type2, c.name, c.male_connector, c.female_connector, c.input_connector, c.outputs, c.length_m,
-    c.pat_required, c.pat_interval_months, c.container_id, c.owner, c.location, c.cost, c.weight_kg, c.power_w, ts, ts
+    c.pat_required, c.pat_interval_months, c.container_id, c.owner, c.location, c.cost, c.weight_kg, c.power_w, c.replacement_cost, ts, ts
   );
   return getItem(Number(res.lastInsertRowid));
 }
@@ -363,9 +380,9 @@ export function updateItem(id, data) {
   if (existing.status === 'sold' && c.container_id) throw new HttpError(409, 'Sold items cannot be stored in a container');
   run(
     `UPDATE items SET barcode=?, category=?, type=?, category2=?, type2=?, name=?, male_connector=?, female_connector=?, input_connector=?, outputs=?, length_m=?,
-       pat_required=?, pat_interval_months=?, container_id=?, owner=?, location=?, cost=?, weight_kg=?, power_w=?, updated_at=? WHERE id=?`,
+       pat_required=?, pat_interval_months=?, container_id=?, owner=?, location=?, cost=?, weight_kg=?, power_w=?, replacement_cost=?, updated_at=? WHERE id=?`,
     c.barcode, c.category, c.type, c.category2, c.type2, c.name, c.male_connector, c.female_connector, c.input_connector, c.outputs, c.length_m,
-    c.pat_required, c.pat_interval_months, c.container_id, c.owner, c.location, c.cost, c.weight_kg, c.power_w, nowIso(), id
+    c.pat_required, c.pat_interval_months, c.container_id, c.owner, c.location, c.cost, c.weight_kg, c.power_w, c.replacement_cost, nowIso(), id
   );
   const item = getItem(id);
   logEvent({ action: 'edited', item, detail: 'Details edited' });
@@ -409,6 +426,28 @@ export function setCost(itemIds, costValue) {
       ).changes;
     }
     if (updated) logEvent({ action: 'cost', detail: `Cost of ${updated} item(s) set to £${cost.toFixed(2)}` });
+  });
+  return { updated, matched: ids.length, cost };
+}
+
+// Sets the replacement cost of many items at once (e.g. every 10 m 16A lead). Unknown ids are ignored.
+export function setReplacementCost(itemIds, value) {
+  const raw = str(value);
+  if (raw === null || !Number.isFinite(Number(raw)) || Number(raw) < 0) throw new HttpError(400, `Invalid replacement cost "${value}"`);
+  if (!Array.isArray(itemIds) || !itemIds.length) throw new HttpError(400, 'No items selected');
+  if (itemIds.length > 5000) throw new HttpError(400, 'Too many items at once (max 5000)');
+  const ids = [...new Set(itemIds.map(Number).filter(Number.isInteger))];
+  const cost = Number(raw);
+  let updated = 0;
+  tx(() => {
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      updated += run(
+        `UPDATE items SET replacement_cost = ?, updated_at = ? WHERE (replacement_cost IS NULL OR replacement_cost != ?) AND id IN (${chunk.map(() => '?').join(',')})`,
+        cost, nowIso(), cost, ...chunk
+      ).changes;
+    }
+    if (updated) logEvent({ action: 'replacement_cost', detail: `Replacement cost of ${updated} item(s) set to £${cost.toFixed(2)}` });
   });
   return { updated, matched: ids.length, cost };
 }

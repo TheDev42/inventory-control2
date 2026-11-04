@@ -665,6 +665,9 @@ export function requestPdfData(reference) {
   const rental = get('SELECT * FROM rentals WHERE id = ?', request.rental_id);
   if (!rental) throw new HttpError(404, 'Not found');
   const reqRows = all('SELECT * FROM rental_requirements WHERE rental_id = ?', rental.id);
+  // Replacement cost of each kind: the newest item of it that has one recorded
+  const replacement = new Map();
+  for (const it of all('SELECT * FROM items WHERE replacement_cost IS NOT NULL ORDER BY id')) replacement.set(kindKey(it), it.replacement_cost);
   const items = [];
   for (const r of reqRows) {
     for (let i = 0; i < r.qty; i++) {
@@ -672,6 +675,7 @@ export function requestPdfData(reference) {
         category: r.category, type: r.type, name: r.name,
         male_connector: r.male_connector, female_connector: r.female_connector,
         input_connector: r.input_connector, outputs: r.outputs, length_m: r.length_m,
+        replacement_cost: replacement.get(r.kind_key) ?? null,
       });
     }
   }

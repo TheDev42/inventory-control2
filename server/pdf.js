@@ -51,15 +51,24 @@ export function groupForClient(items) {
         category: it.category, type: it.type, name: it.name,
         male_connector: it.male_connector, female_connector: it.female_connector,
         input_connector: it.input_connector, outputs: it.outputs, length_m: it.length_m, qty: 0,
+        replacement_total: 0, replacement_known: 0, replacement_values: new Set(),
       };
       groups.set(key, g);
     }
     g.qty++;
+    if (it.replacement_cost != null) {
+      g.replacement_total += it.replacement_cost;
+      g.replacement_known++;
+      g.replacement_values.add(it.replacement_cost);
+    }
   }
   return sortForSheet([...groups.values()]);
 }
 
 /* ---------- formatting ---------- */
+
+// £45 / £45.50 / £1,250
+export const fmtGBP = (n) => (n == null ? '' : `£${Number(n).toLocaleString('en-GB', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`);
 
 const fmtDate = (iso) => {
   if (!iso) return '';
@@ -100,10 +109,11 @@ const INTERNAL = {
     { key: 'n', title: '#', w: 24, align: 'right' },
     { key: 'barcode', title: 'Barcode', w: 60, bold: true },
     { key: 'type', title: 'Type', w: 64 },
-    { key: 'name', title: 'Description', w: 230 },
-    { key: 'male', title: 'Male end', w: 96 },
-    { key: 'female', title: 'Female end', w: 126 },
+    { key: 'name', title: 'Description', w: 180 },
+    { key: 'male', title: 'Male end', w: 86 },
+    { key: 'female', title: 'Female end', w: 116 },
     { key: 'len', title: 'Length', w: 40, align: 'right' },
+    { key: 'repl', title: 'Replacement', w: 70, align: 'right' },
     { key: 'pat', title: 'PAT tested', w: 70 },
     { key: 'ret', title: 'Returned', w: 60 },
   ],
@@ -111,12 +121,13 @@ const INTERNAL = {
     { key: 'n', title: '#', w: 20, align: 'right' },
     { key: 'barcode', title: 'Barcode', w: 42, bold: true },
     { key: 'type', title: 'Type', w: 42 },
-    { key: 'name', title: 'Description', w: 113 },
-    { key: 'male', title: 'Male end', w: 74 },
-    { key: 'female', title: 'Female end', w: 92 },
+    { key: 'name', title: 'Description', w: 93 },
+    { key: 'male', title: 'Male end', w: 66 },
+    { key: 'female', title: 'Female end', w: 80 },
     { key: 'len', title: 'Length', w: 36, align: 'right' },
-    { key: 'pat', title: 'PAT tested', w: 52 },
-    { key: 'ret', title: 'Returned', w: 52 },
+    { key: 'repl', title: 'Replace', w: 48, align: 'right' },
+    { key: 'pat', title: 'PAT', w: 48 },
+    { key: 'ret', title: 'Returned', w: 48 },
   ],
 };
 
@@ -132,18 +143,22 @@ const CLIENT = {
   columns: [
     { key: 'qty', title: 'Qty', w: 50, align: 'right', bold: true },
     { key: 'type', title: 'Type', w: 100 },
-    { key: 'name', title: 'Description', w: 270 },
-    { key: 'male', title: 'Male end', w: 130 },
-    { key: 'female', title: 'Female end', w: 130 },
-    { key: 'len', title: 'Length', w: 90, align: 'right' },
+    { key: 'name', title: 'Description', w: 170 },
+    { key: 'male', title: 'Male end', w: 120 },
+    { key: 'female', title: 'Female end', w: 120 },
+    { key: 'len', title: 'Length', w: 55, align: 'right' },
+    { key: 'repl_each', title: 'Replacement each', w: 75, align: 'right' },
+    { key: 'repl_total', title: 'Replacement total', w: 80, align: 'right' },
   ],
   portraitColumns: [
     { key: 'qty', title: 'Qty', w: 36, align: 'right', bold: true },
-    { key: 'type', title: 'Type', w: 70 },
-    { key: 'name', title: 'Description', w: 170 },
-    { key: 'male', title: 'Male end', w: 100 },
-    { key: 'female', title: 'Female end', w: 100 },
-    { key: 'len', title: 'Length', w: 47, align: 'right' },
+    { key: 'type', title: 'Type', w: 60 },
+    { key: 'name', title: 'Description', w: 120 },
+    { key: 'male', title: 'Male end', w: 85 },
+    { key: 'female', title: 'Female end', w: 85 },
+    { key: 'len', title: 'Length', w: 37, align: 'right' },
+    { key: 'repl_each', title: 'Repl. each', w: 50, align: 'right' },
+    { key: 'repl_total', title: 'Repl. total', w: 50, align: 'right' },
   ],
 };
 
@@ -172,6 +187,7 @@ function internalLines(items) {
       male: it.male_connector || '',
       female: it.female_connector || '',
       len: lenText(it.length_m),
+      repl: fmtGBP(it.replacement_cost),
       pat: it.pat_required && it.last_pat_date ? fmtShort(it.last_pat_date) : 'N/A', // never tested and not-required both read N/A
     },
   }));
@@ -190,6 +206,9 @@ function clientLines(items) {
       male: g.male_connector || '',
       female: g.female_connector || '',
       len: lenText(g.length_m),
+      // "each" only when every one of them has the same replacement cost recorded
+      repl_each: g.replacement_known === g.qty && g.replacement_values.size === 1 ? fmtGBP([...g.replacement_values][0]) : g.replacement_known ? 'varies' : '',
+      repl_total: g.replacement_known ? fmtGBP(g.replacement_total) : '',
     },
   }));
 }
@@ -205,6 +224,10 @@ export function writeRentalPdf(res, { rental, items, company, mode = 'internal',
   const layout = { ...base, columns: portrait ? base.portraitColumns : base.columns };
   const lines = sheetLines[mode === 'client' ? 'client' : 'internal'](items);
   const totalUnits = lines.reduce((s, l) => s + l.weight, 0);
+  // Replacement value of everything on the sheet, and how many have none recorded
+  const replacementTotal = items.reduce((s, it) => s + (it.replacement_cost || 0), 0);
+  const replacementMissing = items.filter((it) => it.replacement_cost == null).length;
+  const replacementText = items.length && replacementMissing === items.length ? '—' : fmtGBP(replacementTotal);
   const { columns, rowH: ROW_H } = layout;
 
   const doc = new PDFDocument({
@@ -257,9 +280,9 @@ export function writeRentalPdf(res, { rental, items, company, mode = 'internal',
   const dates = rental.start_date || rental.end_date
     ? `${fmtDate(rental.start_date) || '?'}  to  ${fmtDate(rental.end_date) || '?'}` : '—';
   const meta = mode === 'client'
-    ? [['Customer', rental.customer || '—'], ['Hire dates', dates], ['Total items', String(totalUnits)]]
+    ? [['Customer', rental.customer || '—'], ['Hire dates', dates], ['Total items', String(totalUnits)], ['Replacement value', replacementText]]
     : [['Customer', rental.customer || '—'], ['Hire dates', dates],
-      ['Status', rental.status === 'completed' ? 'Completed' : 'Active'], ['Items', String(totalUnits)]];
+      ['Status', rental.status === 'completed' ? 'Completed' : 'Active'], ['Items', String(totalUnits)], ['Replacement', replacementText]];
   // Hire dates are the longest value, so that slot gets twice the width (matters on the narrow portrait page)
   const weights = meta.map(([label]) => (label === 'Hire dates' ? 2 : 1));
   const weightSum = weights.reduce((a, w) => a + w, 0);
@@ -372,8 +395,20 @@ export function writeRentalPdf(res, { rental, items, company, mode = 'internal',
       y += rh;
     }
 
+    /* ----- replacement value total ----- */
+    ensure(ROW_H + 4);
+    y += 4;
+    doc.fillColor(INK).font('Helvetica-Bold').fontSize(10)
+      .text(`Total replacement value: ${replacementText}`, left, y + textY(10), { width: tableW - 4, align: 'right', lineBreak: false });
+    y += ROW_H;
+    if (replacementMissing && replacementMissing < items.length && mode !== 'client') {
+      doc.fillColor(MUTED).font('Helvetica').fontSize(8)
+        .text(`${replacementMissing} item${replacementMissing === 1 ? ' has' : 's have'} no replacement cost recorded`, left, y, { width: tableW - 4, align: 'right', lineBreak: false });
+      y += 12;
+    }
+
     /* ----- sign-off ----- */
-    y += 26;
+    y += 22;
     if (y + 90 > bottom()) { doc.addPage(); y = doc.page.margins.top; } // new page, without repeating the table header
     doc.font('Helvetica').fontSize(9).fillColor(MUTED);
     const colW = (tableW - 40) / 2;

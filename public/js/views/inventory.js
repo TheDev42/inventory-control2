@@ -45,7 +45,7 @@ export default async function inventoryView({ el, query, isActive }) {
 
   mount(el, html`
     <div class="page-head">
-      <div><h1>Inventory</h1><div class="sub" id="inv-sub"></div></div>
+      <div><h1>Inventory</h1><div class="sub" id="inv-sub"></div><div id="inv-high"></div></div>
       <div class="actions">
         <a class="btn secondary" id="inv-export" href="/api/items/export.csv">Export CSV</a>
         <a class="btn secondary" href="#/bulk">Bulk add</a>
@@ -84,6 +84,9 @@ export default async function inventoryView({ el, query, isActive }) {
       <label class="ctx-field">Set cost to
         <input id="bulk-cost" type="number" step="0.01" min="0" inputmode="decimal" placeholder="£ e.g. 45.00" aria-label="New cost" style="width:100px"></label>
       <button class="btn small" type="button" data-bulk="apply-cost">Apply</button>
+      <label class="ctx-field">Set replacement cost to
+        <input id="bulk-replacement" type="number" step="0.01" min="0" inputmode="decimal" placeholder="£ e.g. 60.00" aria-label="New replacement cost" style="width:100px"></label>
+      <button class="btn small" type="button" data-bulk="apply-replacement">Apply</button>
       <label class="ctx-field">Set weight to
         <input id="bulk-weight" type="number" step="0.01" min="0" inputmode="decimal" placeholder="kg e.g. 2.5" aria-label="New weight in kg" style="width:100px"></label>
       <button class="btn small" type="button" data-bulk="apply-weight">Apply</button>
@@ -111,8 +114,19 @@ export default async function inventoryView({ el, query, isActive }) {
     return html`<span class="gap-mark ${s.dir === 'asc' ? 'above' : 'below'}" title="${title}" role="img" aria-label="${title}">▶</span>`;
   };
 
+  // The highest number barcode in use (items and containers share the numbers), so the next free one is easy to see
+  async function loadHighest() {
+    let h;
+    try { h = await api.get('/api/items/highest-barcode'); } catch { return; }
+    if (!isActive()) return;
+    mount($('#inv-high', el), h ? html`<div class="barcode-high">
+      <span>Highest barcode: <a class="barcode" href="${h.kind === 'container' ? `#/containers/${h.id}` : `#/items/${h.id}`}" title="Open it">${h.barcode}</a>${h.kind === 'container' ? html` <span class="muted small-text">(a container)</span>` : ''}</span>
+      <span>Next: <strong class="barcode">${h.next}</strong></span></div>` : html``);
+  }
+
   let seq = 0;
   async function load() {
+    loadHighest();
     const mine = ++seq;
     syncUrl();
     $('#inv-sort', el).value = s.sort;
@@ -213,6 +227,17 @@ export default async function inventoryView({ el, query, isActive }) {
         const res = await api.post('/api/items/cost', { itemIds: [...selected], cost });
         toast(res.updated
           ? `Cost of ${plural(res.updated, 'item')} set to ${fmtMoney(res.cost)}`
+          : `Nothing to change: already ${fmtMoney(res.cost)}`, res.updated ? 'ok' : 'info');
+        selected.clear();
+        load();
+      } catch (err) { toast(err.message, 'error', 5000); }
+    } else if (act === 'apply-replacement') {
+      const cost = $('#bulk-replacement', el).value;
+      if (cost === '') { toast('Enter a replacement cost first', 'error'); return; }
+      try {
+        const res = await api.post('/api/items/replacement-cost', { itemIds: [...selected], cost });
+        toast(res.updated
+          ? `Replacement cost of ${plural(res.updated, 'item')} set to ${fmtMoney(res.cost)}`
           : `Nothing to change: already ${fmtMoney(res.cost)}`, res.updated ? 'ok' : 'info');
         selected.clear();
         load();

@@ -448,6 +448,25 @@ a.kpi[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px 
 .link-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .link-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); }
 .link-list li .grow { flex: 1; min-width: 0; }
+.link-list li.kind-link { background: color-mix(in srgb, var(--accent) 8%, var(--surface-2)); }
+.kind-form { display: grid; gap: 8px; margin-top: 10px; padding: 10px; border: 1px dashed var(--line); border-radius: 8px; }
+.kind-form .inline-form { flex-wrap: wrap; }
+.kind-form select, .kind-form input { max-width: 100%; }
+.req-qty-sm { width: 64px; }
+.set-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.set-list li { padding-left: calc(var(--depth, 0) * 22px); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.set-list li.kind { color: var(--ink-2); }
+.set-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: var(--surface-2); }
+
+/* ---------- inventory: highest barcode ---------- */
+.barcode-high { display: inline-flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: .9rem; }
+
+/* ---------- stock overview: linked sets ---------- */
+table.data tbody tr.set-detail td { background: var(--surface-2); padding-top: 4px; }
+.set-instances { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.set-instance { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.set-toggle { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 650; cursor: pointer; text-align: left; }
+.set-toggle:hover { color: var(--accent); }
 @media (max-width: 600px) { .product-hero { grid-template-columns: 1fr; } .product-pic { max-width: 240px; } }
 
 /* ---------- hire site admin (pictures, wording, requests) ---------- */

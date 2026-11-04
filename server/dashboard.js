@@ -1,6 +1,7 @@
 import { all, get, today } from './db.js';
 import { itemSelect, patCase } from './items.js';
 import { parseOwner, kindKey } from './catalog.js';
+import { overviewSets } from './kits.js';
 
 export function dashboard() {
   const t = today();
@@ -54,23 +55,32 @@ export function dashboard() {
 // Stock overview: everything you own, grouped by identical details (same category, type, description, connectors and
 // length; capitals and stray spaces don't count as a difference), with how many there are and how many are available
 // (in stock). Sold items are no longer yours, so they are left out. Each group is labelled with its most common spelling.
-export function overview(ownerFilter) {
+// With `withSets`, items linked together (pairs and children) are taken out of their own lines and listed as one line
+// per kind of linked set instead, so a transmitter + receiver counts as one available set, not one of each.
+export function overview(ownerFilter, { withSets = false } = {}) {
   const owner = ownerFilter ? parseOwner(ownerFilter) : null;
   const rows = all(
-    `SELECT category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, length_m, status, owner, cost
+    `SELECT id, category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, length_m, status, owner, cost, replacement_cost
      FROM items WHERE status != 'sold' ${owner ? 'AND owner = ?' : ''} ORDER BY id`,
     ...(owner ? [owner] : [])
   );
+  const sets = withSets ? overviewSets(owner) : null;
   const groups = new Map();
   let totalCost = 0;
+  let totalReplacement = 0;
+  let replacementMissing = 0;
   for (const r of rows) {
     totalCost += r.cost || 0;
+    totalReplacement += r.replacement_cost || 0;
+    if (r.replacement_cost == null) replacementMissing++;
+    if (sets?.memberIds.has(r.id)) continue; // counted on its linked set's line instead
     const key = kindKey(r); // same hash hire.js and rentals.js use, so a requirement can reference one of these groups directly
     let g = groups.get(key);
     if (!g) {
-      g = { key, category: r.category, type: r.type, outputs: r.outputs, length_m: r.length_m, personal: 0, total: 0, available: 0, on_rental: 0, repair: 0, lost: 0, disassembled: 0, spellings: {}, also: new Map() };
+      g = { key, category: r.category, type: r.type, outputs: r.outputs, length_m: r.length_m, personal: 0, total: 0, available: 0, on_rental: 0, repair: 0, lost: 0, disassembled: 0, replacement_cost: 0, replacement_missing: 0, spellings: {}, also: new Map() };
       groups.set(key, g);
     }
+    if (r.replacement_cost == null) g.replacement_missing++; else g.replacement_cost += r.replacement_cost;
     // a second category/type on any of its items lists the whole kind under that category as well
     if (r.category2 && r.type2 && !(r.category2 === g.category && r.type2 === g.type)) g.also.set(`${r.category2}/${r.type2}`, { category: r.category2, type: r.type2 });
     g.total++;
@@ -89,11 +99,16 @@ export function overview(ownerFilter) {
     name: commonest(spellings.name), male_connector: commonest(spellings.male_connector),
     female_connector: commonest(spellings.female_connector), input_connector: commonest(spellings.input_connector),
   }));
+  if (sets) list.push(...sets.lines);
   const cmp = (a, b) => String(a ?? '').localeCompare(String(b ?? ''), 'en', { numeric: true, sensitivity: 'base' });
   list.sort((a, b) => cmp(a.category, b.category) || cmp(a.type, b.type) || cmp(a.name, b.name) ||
     cmp(a.male_connector, b.male_connector) || cmp(a.female_connector, b.female_connector) || (a.length_m ?? 0) - (b.length_m ?? 0));
   const totals = { kinds: list.length, total: 0, available: 0, on_rental: 0, repair: 0, lost: 0, disassembled: 0 };
   for (const g of list) for (const k of Object.keys(totals)) if (k !== 'kinds') totals[k] += g[k];
   totals.total_cost = totalCost;
+  totals.total_replacement_cost = totalReplacement;
+  totals.replacement_missing = replacementMissing;
+  totals.items = rows.length; // every item, however it is listed (a linked set is one line but several items)
+  totals.sets = sets ? sets.lines.reduce((n, l) => n + l.total, 0) : 0;
   return { groups: list, totals, sold: get(`SELECT COUNT(*) AS n FROM items WHERE status = 'sold'`).n };
 }

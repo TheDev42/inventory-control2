@@ -2,6 +2,7 @@ import { all, get, run, tx, nowIso, logEvent, HttpError, nextJobNumber } from '.
 import { STATUS_LABEL, kindKey } from './catalog.js';
 import { itemSelect, getItem, returnItem } from './items.js';
 import { closeContainer } from './containers.js';
+import { rentalKindNeeds, kindShortfallFor } from './kits.js';
 
 const str = (v) => {
   if (v === undefined || v === null) return null;
@@ -108,19 +109,25 @@ export function rentalDetail(id) {
   const rental = getRental(id);
   if (!rental) throw new HttpError(404, 'Rental not found');
   const items = rentalItems(id);
-  return { rental, items, cases: rentalCases(id), requirements: requirements(id), ...rentalLinks(rental, items) };
+  const direct = rentalLinks(rental, items);
+  const kinds = rentalKindNeeds(rental, items); // child categories: any item of a kind
+  return {
+    rental, items, cases: rentalCases(id), requirements: requirements(id),
+    links: [...direct.links, ...kinds.links], missing: [...direct.missing, ...kinds.missing],
+  };
 }
 
-// For a scan message: the linked kit this item needs with it that is not out on the rental yet
+// For a scan message: the linked kit this item needs with it that is not out on the rental yet — particular
+// barcodes ("00012") and child categories it still needs more of ("1 × IEC lead")
 export function missingFor(item, rentalId) {
-  return all(
+  return [...all(
     `SELECT i.barcode FROM item_links l
      JOIN items i ON i.id = CASE WHEN l.parent_id = ? THEN l.child_id ELSE l.parent_id END
      WHERE (l.parent_id = ? OR (l.kind = 'pair' AND l.child_id = ?)) AND i.status != 'sold'
        AND NOT (i.status = 'on_rental' AND i.rental_id = ?)
      ORDER BY i.barcode COLLATE NOCASE`,
     item.id, item.id, item.id, rentalId
-  ).map((r) => r.barcode);
+  ).map((r) => r.barcode), ...kindShortfallFor(item, rentalId)];
 }
 
 export function createRental(data) {
