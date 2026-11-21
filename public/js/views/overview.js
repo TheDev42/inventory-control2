@@ -129,12 +129,11 @@ export default async function overviewView({ el, isActive }) {
     data = d;
     const t = d.totals;
     mount($('#ov-kpis', el), html`
-      <div class="kpi kpi-wide">
+      <div class="kpi">
         <div class="label">${owner === 'personal' ? 'Items I own' : owner === 'company' ? 'Company items' : 'Items you own'}</div>
-        <div class="value">${t.items} <span class="kpi-sub">in ${plural(t.kinds, 'kind')}</span></div>
-        <div class="kpi-split"><span><span class="muted">Total weight</span> <strong>${fmtWeight(t.total_weight || 0)}</strong></span>
-          <span class="${t.weight_missing ? 'kpi-warn' : 'muted'}">${t.weight_missing ? `${plural(t.weight_missing, 'item')} with no weight recorded` : 'Every item has a weight'}</span></div>
-        ${t.sets ? html`<div class="note">${plural(t.sets, 'linked set')} counted as one each below</div>` : ''}</div>
+        <div class="value">${t.items}</div>
+        <div class="note">In ${plural(t.kinds, 'kind')}${t.sets ? ` · ${plural(t.sets, 'linked set')} counted as one each below` : ''}</div></div>
+      <div class="kpi"><div class="label">Total weight</div><div class="value">${fmtWeight(t.total_weight || 0)}</div><div class="note">${t.weight_missing ? `${plural(t.weight_missing, 'item')} with no weight recorded` : 'Every item has a weight recorded'}</div></div>
       <div class="kpi"><div class="label">Total cost</div><div class="value">${fmtMoney(t.total_cost)}</div><div class="note">${t.cost_missing ? `${plural(t.cost_missing, 'item')} with no cost recorded` : 'Every item has a cost recorded'}</div></div>
       <div class="kpi"><div class="label">Total replacement cost</div><div class="value">${fmtMoney(t.total_replacement_cost)}</div><div class="note">${t.replacement_missing ? `${plural(t.replacement_missing, 'item')} with none recorded` : 'Every item has one recorded'}</div></div>
       <div class="kpi"><div class="label"><span class="dot" style="--c:var(--s1)"></span>Available</div><div class="value">${t.available}</div></div>

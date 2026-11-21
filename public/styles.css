@@ -647,14 +647,8 @@ table.data tbody tr.set-detail td { background: var(--surface-2); padding-top: 4
 .layout-edit-row input.grow { flex: 1 1 180px; min-width: 0; }
 .layout-edit-n { width: 1.6em; text-align: right; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 
-/* ---------- stock overview: items + kinds + weight in one box ---------- */
-.kpi.kpi-wide { grid-column: span 2; }
-.kpi .kpi-sub { font-size: .95rem; font-weight: 500; color: var(--ink-2); }
-.kpi .kpi-split { order: 3; display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: .85rem; }
-.kpi .kpi-warn { color: var(--serious); font-weight: 500; }
-.kpi .kpi-split ~ .note { order: 4; }
+/* ---------- stock overview: category weight ---------- */
 .group-weight { font-weight: 600; margin-left: 4px; }
-@media (max-width: 520px) { .kpi.kpi-wide { grid-column: auto; } }
 
 /* ---------- rentals: what was in each case when the job ended ---------- */
 .case-ended { grid-column: 1 / -1; font-size: .85rem; }
