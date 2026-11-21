@@ -2,7 +2,7 @@ import PDFDocument from 'pdfkit';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cap, formatOutputs } from './catalog.js';
+import { cap, formatOutputs, layoutLines } from './catalog.js';
 
 // Company logo shown on the PDF header. It sits directly on the dark blue band, so use a white logo with a
 // transparent background. Override with LOGO_PATH.
@@ -43,19 +43,24 @@ export function sortForSheet(items) {
 export function groupForClient(items) {
   const groups = new Map();
   for (const it of items) {
-    const key = [it.category, it.type, it.name, it.male_connector, it.female_connector, it.input_connector, it.outputs, it.length_m]
+    const key = [it.category, it.type, it.name, it.male_connector, it.female_connector, it.input_connector, it.outputs, it.layout_values, it.length_m]
       .map((v) => String(v ?? '').trim().toLowerCase()).join('|');
     let g = groups.get(key);
     if (!g) {
       g = {
         category: it.category, type: it.type, name: it.name,
         male_connector: it.male_connector, female_connector: it.female_connector,
-        input_connector: it.input_connector, outputs: it.outputs, length_m: it.length_m, qty: 0,
+        input_connector: it.input_connector, outputs: it.outputs, layout_values: it.layout_values, length_m: it.length_m, qty: 0,
         replacement_total: 0, replacement_known: 0, replacement_values: new Set(),
+        weight_total: 0, weight_known: 0,
       };
       groups.set(key, g);
     }
     g.qty++;
+    if (it.weight_kg != null) {
+      g.weight_total += it.weight_kg;
+      g.weight_known++;
+    }
     if (it.replacement_cost != null) {
       g.replacement_total += it.replacement_cost;
       g.replacement_known++;
@@ -66,6 +71,9 @@ export function groupForClient(items) {
 }
 
 /* ---------- formatting ---------- */
+
+// 2.5 KG / 12 KG / 1,250.4 KG
+export const fmtKg = (n) => `${Number((Math.round(n * 10) / 10).toFixed(1)).toLocaleString('en-GB', { maximumFractionDigits: 1 })} KG`;
 
 // £45 / £45.50 / £1,250
 export const fmtGBP = (n) => (n == null ? '' : `£${Number(n).toLocaleString('en-GB', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`);
@@ -148,7 +156,7 @@ const CLIENT = {
     { key: 'female', title: 'Female end', w: 120 },
     { key: 'len', title: 'Length', w: 55, align: 'right' },
     { key: 'repl_each', title: 'Replacement each', w: 75, align: 'right' },
-    { key: 'repl_total', title: 'Replacement total', w: 80, align: 'right' },
+    { key: 'kg', title: 'Total weight', w: 80, align: 'right' },
   ],
   portraitColumns: [
     { key: 'qty', title: 'Qty', w: 36, align: 'right', bold: true },
@@ -158,7 +166,7 @@ const CLIENT = {
     { key: 'female', title: 'Female end', w: 85 },
     { key: 'len', title: 'Length', w: 37, align: 'right' },
     { key: 'repl_each', title: 'Repl. each', w: 50, align: 'right' },
-    { key: 'repl_total', title: 'Repl. total', w: 50, align: 'right' },
+    { key: 'kg', title: 'Weight', w: 50, align: 'right' },
   ],
 };
 
@@ -167,7 +175,8 @@ const lenText = (v) => (v != null ? `${v} m` : '');
 // A distro has no male/female end: its input and outputs are printed together, wrapped across the connector columns.
 const distroText = (it) => {
   const outs = formatOutputs(it.outputs);
-  return [it.input_connector ? `In: ${it.input_connector}` : '', outs ? `Out: ${outs}` : ''].filter(Boolean).join('\n');
+  // a custom connector layout is printed the same way, one connector box per line
+  return [it.input_connector ? `In: ${it.input_connector}` : '', outs ? `Out: ${outs}` : '', ...layoutLines(it.layout_values)].filter(Boolean).join('\n');
 };
 
 // Turns rental rows into printable lines: { category, weight, cells, lost?, returned_at?, box? }
@@ -176,6 +185,7 @@ function internalLines(items) {
     category: it.category,
     type: it.type,
     weight: 1,
+    kg: it.weight_kg || 0,
     lost: it.outcome === 'lost' || (it.outcome === null && it.status === 'lost'),
     returned_at: it.returned_at,
     span: distroText(it),
@@ -198,6 +208,7 @@ function clientLines(items) {
     category: g.category,
     type: g.type,
     weight: g.qty,
+    kg: g.weight_total,
     span: distroText(g),
     cells: {
       qty: String(g.qty),
@@ -208,7 +219,7 @@ function clientLines(items) {
       len: lenText(g.length_m),
       // "each" only when every one of them has the same replacement cost recorded
       repl_each: g.replacement_known === g.qty && g.replacement_values.size === 1 ? fmtGBP([...g.replacement_values][0]) : g.replacement_known ? 'varies' : '',
-      repl_total: g.replacement_known ? fmtGBP(g.replacement_total) : '',
+      kg: g.weight_known ? fmtKg(g.weight_total) + (g.weight_known < g.qty ? '+' : '') : '',
     },
   }));
 }
@@ -228,6 +239,9 @@ export function writeRentalPdf(res, { rental, items, company, mode = 'internal',
   const replacementTotal = items.reduce((s, it) => s + (it.replacement_cost || 0), 0);
   const replacementMissing = items.filter((it) => it.replacement_cost == null).length;
   const replacementText = items.length && replacementMissing === items.length ? '—' : fmtGBP(replacementTotal);
+  // Weight of everything on the sheet (items with none recorded count as nothing)
+  const weightTotal = items.reduce((s, it) => s + (it.weight_kg || 0), 0);
+  const weightText = items.some((it) => it.weight_kg != null) ? fmtKg(weightTotal) : '—';
   const { columns, rowH: ROW_H } = layout;
 
   const doc = new PDFDocument({
@@ -280,7 +294,7 @@ export function writeRentalPdf(res, { rental, items, company, mode = 'internal',
   const dates = rental.start_date || rental.end_date
     ? `${fmtDate(rental.start_date) || '?'}  to  ${fmtDate(rental.end_date) || '?'}` : '—';
   const meta = mode === 'client'
-    ? [['Customer', rental.customer || '—'], ['Hire dates', dates], ['Total items', String(totalUnits)], ['Replacement value', replacementText]]
+    ? [['Customer', rental.customer || '—'], ['Hire dates', dates], ['Total items', String(totalUnits)], ['Total weight', weightText], ['Replacement', replacementText]]
     : [['Customer', rental.customer || '—'], ['Hire dates', dates],
       ['Status', rental.status === 'completed' ? 'Completed' : 'Active'], ['Items', String(totalUnits)], ['Replacement', replacementText]];
   // Hire dates are the longest value, so that slot gets twice the width (matters on the narrow portrait page)
@@ -352,10 +366,14 @@ export function writeRentalPdf(res, { rental, items, company, mode = 'internal',
     for (const l of lines) {
       if (l.category !== lastCat) {
         ensure(ROW_H * 2);
-        const catCount = lines.filter((x) => x.category === l.category).reduce((s, x) => s + x.weight, 0);
+        const catLines = lines.filter((x) => x.category === l.category);
+        const catCount = catLines.reduce((s, x) => s + x.weight, 0);
+        // the client copy adds up the section's weight too: "POWER · 12 items · 45.5 KG"
+        const catKg = catLines.reduce((s, x) => s + (x.kg || 0), 0);
+        const kgText = mode === 'client' && catKg ? `  ·  ${fmtKg(catKg)}` : '';
         doc.rect(left, y, tableW, ROW_H).fill(BAND);
         doc.fillColor(accent).font('Helvetica-Bold').fontSize(9)
-          .text(`${l.category}  ·  ${catCount} item${catCount === 1 ? '' : 's'}`, left + 4, y + textY(9), { lineBreak: false });
+          .text(`${l.category}  ·  ${catCount} item${catCount === 1 ? '' : 's'}${kgText}`, left + 4, y + textY(9), { lineBreak: false });
         y += ROW_H;
         lastCat = l.category;
         zebra = false;

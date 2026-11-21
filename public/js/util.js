@@ -88,7 +88,9 @@ export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many
 const trim = (n, dp) => String(Number(n.toFixed(dp)));
 export const fmtWeight = (kg) => (kg >= 1000 ? `${trim(kg / 1000, 2)} t` : `${trim(kg, 1)} kg`);
 export const fmtPower = (w) => (w >= 1000 ? `${trim(w / 1000, 2)} kW` : `${trim(w, 0)} W`);
-export const fmtMoney = (n) => `£${(n || 0).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+// A weight in kg for a table cell: "2.5 kg", or "" when there is none
+export const fmtKg = (kg) => (kg == null ? '' : fmtWeight(kg));
+export const fmtMoney =(n) => `£${(n || 0).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 // Mirrors the server's normalizeBarcode() (server/catalog.js): pads a short numeric code up, and strips one
 // spurious leading zero from a code that's exactly one digit too long (the printed QR codes are 6 digits —
@@ -140,8 +142,23 @@ export const itemTitle = (it) => `${cap(it.category)} ${it.type}${it.category2 ?
 export const outputsOf = (it) => {
   try { const v = JSON.parse(it.outputs); return Array.isArray(v) ? v : []; } catch { return []; }
 };
+// A custom connector layout's values arrive as a JSON string: [{ slot, label, connector, qty }]. Grouped per slot.
+export const layoutOf = (it) => {
+  let list = [];
+  try { const v = JSON.parse(it.layout_values); if (Array.isArray(v)) list = v; } catch { /* none */ }
+  const slots = new Map();
+  for (const e of list) {
+    if (!e?.connector) continue;
+    const k = e.slot || e.label;
+    if (!slots.has(k)) slots.set(k, { label: e.label || 'Connector', list: [] });
+    slots.get(k).list.push(Number(e.qty) > 1 ? `${e.qty}× ${e.connector}` : e.connector);
+  }
+  return [...slots.values()];
+};
 export const ends = (it) =>
-  it.input_connector || it.outputs
+  it.layout_values && layoutOf(it).length
+    ? html`<span class="ends layout-ends">${layoutOf(it).map((s) => html`<span class="end" title="${s.label}"><span class="end-lbl">${s.label}</span> ${s.list.join(', ')}</span>`)}</span>`
+  : it.input_connector || it.outputs
     ? html`<span class="ends">${it.input_connector ? html`<span class="end in" title="Input connector">${it.input_connector}</span>` : ''}${outputsOf(it).length
       ? html`<span class="arrow" aria-hidden="true">→</span><span class="outs" title="Output connectors">${outputsOf(it).map((o) => html`<span class="end">${o.qty}× ${o.connector}</span>`)}</span>` : ''}</span>`
     : it.male_connector || it.female_connector

@@ -9,7 +9,7 @@ import { detailLine, groupKey } from './hire.js';
 
 // What a new item of the product starts with: everything that describes the kit, nothing about one particular unit
 const TEMPLATE_FIELDS = [
-  'category', 'type', 'category2', 'type2', 'name', 'male_connector', 'female_connector', 'input_connector', 'outputs',
+  'category', 'type', 'category2', 'type2', 'name', 'male_connector', 'female_connector', 'input_connector', 'outputs', 'layout_values',
   'length_m', 'pat_required', 'pat_interval_months', 'cost', 'weight_kg', 'power_w', 'replacement_cost',
 ];
 
@@ -71,7 +71,7 @@ export function productDetail(key) {
   const live = items.filter((it) => it.status !== 'sold');
 
   // The hire site's picture and wording for it: its own, or (when it is listed as part of a combined item) the combined item's
-  const meta = (k) => get(`SELECT label, about, image IS NOT NULL AS has_image, updated_at FROM hire_meta WHERE scope = 'type' AND key = ?`, k);
+  const meta = (k) => get(`SELECT label, about, hidden, image IS NOT NULL AS has_image, updated_at FROM hire_meta WHERE scope = 'type' AND key = ?`, k);
   const own = meta(key);
   const combined = get('SELECT g.id, g.name FROM hire_group_members m JOIN hire_groups g ON g.id = m.group_id WHERE m.kind_key = ?', key);
   const groupMeta = combined ? meta(groupKey(combined.id)) : null;
@@ -86,6 +86,8 @@ export function productDetail(key) {
       label: own?.label || null,
       about: own?.about || groupMeta?.about || null,
       combined: combined ? { key: groupKey(combined.id), name: combined.name } : null,
+      hidden: !!own?.hidden, // the whole product is kept off the hire site
+      not_for_hire: live.filter((it) => it.unrentable).length, // barcodes of it that are kept off the hire site
     },
     spread: { weight_kg: spread(live, 'weight_kg'), power_w: spread(live, 'power_w'), cost: spread(live, 'cost'), replacement_cost: spread(live, 'replacement_cost') },
   };
@@ -97,7 +99,7 @@ export function productDetail(key) {
 const EDIT_FIELDS = {
   category: ['category'], type: ['type'], second: ['category2', 'type2'], name: ['name'],
   male_connector: ['male_connector'], female_connector: ['female_connector'], input_connector: ['input_connector'],
-  outputs: ['outputs'], length_m: ['length_m'], pat_required: ['pat_required'], pat_interval_months: ['pat_interval_months'],
+  outputs: ['outputs'], layout_values: ['layout_values'], length_m: ['length_m'], pat_required: ['pat_required'], pat_interval_months: ['pat_interval_months'],
   cost: ['cost'], weight_kg: ['weight_kg'], power_w: ['power_w'], replacement_cost: ['replacement_cost'],
 };
 const NUMERIC = new Set(['length_m', 'pat_interval_months', 'cost', 'weight_kg', 'power_w', 'replacement_cost']);
@@ -125,6 +127,11 @@ function moveKind(oldKey, newKey) {
   // child categories on other items follow the product too (an item that already had the new one keeps its own)
   run('UPDATE OR IGNORE item_kind_links SET kind_key = ? WHERE kind_key = ?', newKey, oldKey);
   run('DELETE FROM item_kind_links WHERE kind_key = ?', oldKey);
+  // so do the expected contents of Cases, and multi-part hire items
+  run('UPDATE OR IGNORE case_contents SET kind_key = ? WHERE kind_key = ?', newKey, oldKey);
+  run('DELETE FROM case_contents WHERE kind_key = ?', oldKey);
+  if (!get('SELECT 1 AS x FROM hire_bundle_parts WHERE kind_key = ?', newKey)) run('UPDATE hire_bundle_parts SET kind_key = ? WHERE kind_key = ?', newKey, oldKey);
+  else run('DELETE FROM hire_bundle_parts WHERE kind_key = ?', oldKey);
   for (const r of all(`SELECT id, member_keys FROM rental_requirements WHERE member_keys LIKE ?`, `%${oldKey}%`)) {
     try {
       const keys = [...new Set(JSON.parse(r.member_keys).map((k) => (k === oldKey ? newKey : k)))];

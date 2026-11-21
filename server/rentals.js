@@ -1,6 +1,6 @@
 import { all, get, run, tx, nowIso, logEvent, HttpError, nextJobNumber } from './db.js';
 import { STATUS_LABEL, kindKey, packedTowards } from './catalog.js';
-import { itemSelect, getItem, returnItem } from './items.js';
+import { itemSelect, getItem, returnItem, describeItem } from './items.js';
 import { closeContainer } from './containers.js';
 import { rentalKindNeeds, kindShortfallFor } from './kits.js';
 
@@ -60,12 +60,16 @@ export function rentalItems(rentalId) {
 // The cases on this rental, in the order they were added (that order gives the "1 of 3" box numbers on labels)
 export function rentalCases(rentalId) {
   return all(
-    `SELECT rc.id, rc.container_id, rc.added_at, rc.returned_at, c.name, c.barcode, c.kind, c.closed_at,
+    `SELECT rc.id, rc.container_id, rc.added_at, rc.returned_at, rc.ended_contents, c.name, c.barcode, c.kind, c.closed_at,
        (SELECT COUNT(*) FROM rental_items ri WHERE ri.rental_id = rc.rental_id AND ri.case_id = rc.container_id AND ri.outcome IS NULL) AS packed_count
      FROM rental_cases rc JOIN containers c ON c.id = rc.container_id
      WHERE rc.rental_id = ? ORDER BY rc.id`,
     rentalId
-  );
+  ).map(({ ended_contents: snap, ...c }) => {
+    let ended = null; // what was in it when the job was marked as ended (null when it hasn't been)
+    try { ended = snap ? JSON.parse(snap) : null; } catch { /* unreadable: none */ }
+    return { ...c, ended_contents: ended };
+  });
 }
 
 // Linked kit on a rental. `links`: the links between lines on it, so an accessory can be listed under its parent.
@@ -188,16 +192,29 @@ export function endRental(id) {
   if (rental.status !== 'active') throw new HttpError(409, `"${rental.name}" is already completed`);
   if (rental.ended_at) throw new HttpError(409, `"${rental.name}" is already marked as ended`);
   let closed = 0;
+  let emptied = 0;
   tx(() => {
+    // What was in each case at this moment is written down on the rental (so its page still shows it), then every
+    // case is emptied: the kit in them stays out on the job and comes back item by item.
+    for (const c of all('SELECT id, container_id FROM rental_cases WHERE rental_id = ?', id)) {
+      const contents = all(
+        `${itemSelect()} WHERE i.container_id = ?
+           OR i.id IN (SELECT item_id FROM rental_items WHERE rental_id = ? AND case_id = ? AND outcome IS NULL)
+         ORDER BY i.category, i.type, i.barcode COLLATE NOCASE`, c.container_id, id, c.container_id);
+      run('UPDATE rental_cases SET ended_contents = ? WHERE id = ?',
+        JSON.stringify(contents.map((it) => ({ id: it.id, barcode: it.barcode, description: describeItem(it) }))), c.id);
+    }
     const boxes = all(
       `SELECT c.id FROM rental_cases rc JOIN containers c ON c.id = rc.container_id
        WHERE rc.rental_id = ? AND c.kind = 'temporary' AND c.closed_at IS NULL ORDER BY rc.id`, id);
     for (const box of boxes) closeContainer(box.id, { endedRental: rental });
     closed = boxes.length;
+    emptied = run(`UPDATE items SET container_id = NULL, updated_at = ? WHERE container_id IN (SELECT container_id FROM rental_cases WHERE rental_id = ?)`,
+      nowIso(), id).changes;
     run('UPDATE rentals SET ended_at = ? WHERE id = ?', nowIso(), id);
-    logEvent({ action: 'rental_ended', rental, detail: `Rental "${rental.name}" marked as ended${closed ? `, ${closed} temporary box(es) closed` : ''}` });
+    logEvent({ action: 'rental_ended', rental, detail: `Rental "${rental.name}" marked as ended${closed ? `, ${closed} temporary box(es) closed` : ''}${emptied ? `, ${emptied} item(s) taken out of its cases` : ''}` });
   });
-  return { ...getRental(id), closed_boxes: closed };
+  return { ...getRental(id), closed_boxes: closed, emptied };
 }
 
 // Undoes "ended" so kit can go out on the job again. Boxes that were closed stay closed.
@@ -247,14 +264,23 @@ export function checkout(item, rental, viaContainer) {
   if (item.status === 'repair') return { state: 'blocked', text: 'marked REPAIR — cannot go out' };
   if (item.pat_status === 'failed') return { state: 'blocked', text: 'PAT FAILED — cannot go out' };
 
+  let readded = false;
   tx(() => {
-    run('INSERT INTO rental_items (rental_id, item_id, added_at) VALUES (?, ?, ?)', rental.id, item.id, nowIso());
+    // Returned from this same job and now going back out on it: the return was a mistake, so its record is
+    // wiped and the original line is simply out again (keeping when it first went out, and its case).
+    const back = get(`SELECT id FROM rental_items WHERE rental_id = ? AND item_id = ? AND outcome = 'returned' ORDER BY id DESC LIMIT 1`, rental.id, item.id);
+    if (back) {
+      run('UPDATE rental_items SET outcome = NULL, returned_at = NULL WHERE id = ?', back.id);
+      run(`DELETE FROM rental_items WHERE rental_id = ? AND item_id = ? AND outcome = 'returned' AND id != ?`, rental.id, item.id, back.id);
+      readded = true;
+    } else run('INSERT INTO rental_items (rental_id, item_id, added_at) VALUES (?, ?, ?)', rental.id, item.id, nowIso());
     // Scanned individually = physically pulled out of its container; via a container it stays packed in it.
     run(`UPDATE items SET status = 'on_rental', rental_id = ?, container_id = ${viaContainer ? 'container_id' : 'NULL'}, updated_at = ? WHERE id = ?`,
       rental.id, nowIso(), item.id);
     logEvent({
       action: 'out', item, rental,
-      detail: `Out on "${rental.name}"${viaContainer ? ` (in ${item.container_name})` : ''}`,
+      detail: readded ? `Back out on "${rental.name}": its return was taken off the job`
+        : `Out on "${rental.name}"${viaContainer ? ` (in ${item.container_name})` : ''}`,
     });
   });
   return { state: 'added', warning: PAT_WARN[item.pat_status] };

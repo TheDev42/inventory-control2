@@ -1,5 +1,5 @@
 import {
-  api, html, mount, $, cap, fmtDate, fmtMoney, toast, notifyChanged, plural, itemTitle, ends, outputsOf, statusBadge, patBadge, ownerBadge, normalizeBarcode,
+  api, html, mount, $, cap, fmtDate, fmtMoney, toast, notifyChanged, plural, itemTitle, ends, outputsOf, layoutOf, statusBadge, patBadge, ownerBadge, normalizeBarcode,
 } from '../util.js';
 import { app, refreshConnectors } from '../state.js';
 import { setInterceptor } from '../scanner.js';
@@ -33,7 +33,7 @@ const FIELD_LABEL = {
   category: 'Category', type: 'Type', second: 'Second category', name: 'Description', male_connector: 'Male end',
   female_connector: 'Female end', input_connector: 'Input connector', outputs: 'Outputs', length_m: 'Length',
   pat_required: 'PAT required', pat_interval_months: 'PAT interval', cost: 'Cost', weight_kg: 'Weight', power_w: 'Power consumption',
-  replacement_cost: 'Replacement cost',
+  replacement_cost: 'Replacement cost', layout_values: 'Connectors',
 };
 const fieldValue = (field, v) => {
   if (field === 'pat_required') return v ? 'Yes' : 'No';
@@ -44,6 +44,7 @@ const fieldValue = (field, v) => {
   if (field === 'cost' || field === 'replacement_cost') return fmtMoney(v);
   if (field === 'pat_interval_months') return `${v} months`;
   if (field === 'outputs') return outputsOf({ outputs: v }).map((o) => `${o.qty}× ${o.connector}`).join(', ') || '(none)';
+  if (field === 'layout_values') return layoutOf({ layout_values: v }).map((s) => `${s.label}: ${s.list.join(', ')}`).join(' · ') || '(none)';
   return String(v);
 };
 
@@ -100,6 +101,12 @@ export default async function productView({ el, args, isActive }) {
           ${ends(t) ? html`<div style="margin-top:8px">${ends(t)}</div>` : ''}
           ${hire.label && hire.label !== p.label ? html`<div class="muted small-text" style="margin-top:8px">Listed on the hire site as “${hire.label}”</div>` : ''}
           ${hire.about ? html`<p class="hire-about" style="margin:10px 0 0">${hire.about}</p>` : ''}
+          <div class="hire-listing ${hire.hidden ? 'off' : ''}">
+            ${hire.hidden
+              ? html`<span class="badge st-dis"><span class="ico" aria-hidden="true">⊘</span>Not on the hire site</span> <span class="muted small-text">None of this product is offered to customers (e.g. remote controls that only go out with something else).</span>`
+              : html`<span class="badge pat-ok"><span class="ico" aria-hidden="true">✓</span>On the hire site</span>${hire.not_for_hire ? html` <span class="muted small-text">${plural(hire.not_for_hire, 'barcode')} of it ${hire.not_for_hire === 1 ? 'is' : 'are'} marked not for hire, so ${hire.not_for_hire === 1 ? 'it isn\'t' : 'they aren\'t'} counted there.</span>` : ''}`}
+            <button class="btn ghost small" type="button" data-act="hire-hide">${hire.hidden ? 'List it on the hire site' : 'Hide the whole product from the hire site'}</button>
+          </div>
           <div class="actions" style="margin-top:14px">
             <button class="btn" type="button" data-act="add" aria-pressed="${String(adding)}">${adding ? 'Hide' : '+ Add items of this product'}</button>
             <button class="btn secondary" type="button" data-act="edit" aria-pressed="${String(editing)}" title="Change the details of every item of this product at once">${editing ? 'Cancel edit' : 'Edit product'}</button>
@@ -230,6 +237,13 @@ export default async function productView({ el, args, isActive }) {
       if (pending.merge && $('[name=res-merge]:checked', el)?.value !== '1') { pending = null; mount($('#edit-conflicts', el), html``); toast('Not saved — change the details and save again', 'info'); return; }
       const resolutions = Object.fromEntries(pending.conflicts.map((cf) => [cf.field, $(`[name="res-${cf.field}"]:checked`, el)?.value || 'all']));
       saveEdit(pending.fields, resolutions, !!pending.merge);
+    } else if (act === 'hire-hide') {
+      const hide = e.target.closest('[data-act]').textContent.startsWith('Hide');
+      try {
+        await api.put(`/api/hire/meta/type/${key}`, { hidden: hide });
+        toast(hide ? 'Hidden from the hire site' : 'Listed on the hire site again', 'ok');
+        load();
+      } catch (err) { toast(err.message, 'error', 5000); }
     } else if (act === 'remove-pic') {
       if (!confirm('Remove the picture? It goes from the hire site too.')) return;
       try { await api.put(`/api/hire/meta/type/${key}`, { image: null }); toast('Picture removed', 'ok'); load(); } catch (err) { toast(err.message, 'error', 5000); }

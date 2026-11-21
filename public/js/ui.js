@@ -23,6 +23,56 @@ const outputRow = (o = { qty: 1, connector: '' }) => html`<div class="output-row
   <button class="btn ghost small" type="button" data-remove-output aria-label="Remove this output">✕</button>
 </div>`;
 
+/* ---------- custom connector layouts: one box per slot, or a list with quantities for a "multi" slot ---------- */
+
+// The layout a sub-category uses, or null
+export const layoutFor = (category, type) => {
+  const m = /^layout:(\d+)$/.exec(typeFields(category, type));
+  return m ? app.meta.layouts?.[m[1]] || null : null;
+};
+const parseLayoutValues = (v) => {
+  if (Array.isArray(v)) return v;
+  try { const x = JSON.parse(v); return Array.isArray(x) ? x : []; } catch { return []; }
+};
+const layoutRow = (e = { qty: 1, connector: '' }) => html`<div class="output-row layout-row">
+  <input type="number" name="lay_qty" min="1" max="99" value="${e.qty || 1}" inputmode="numeric" aria-label="Quantity">
+  <span class="times" aria-hidden="true">×</span>
+  <input type="text" name="lay_connector" list="connector-list" value="${e.connector}" placeholder="Connector" aria-label="Connector">
+  <button class="btn ghost small" type="button" data-remove-layout-row aria-label="Remove this connector">✕</button>
+</div>`;
+// The boxes for one layout, filled from `values` ([{ slot, connector, qty }])
+export function layoutBlock(layout, values = []) {
+  if (!layout) return html``;
+  const given = parseLayoutValues(values);
+  return html`<span class="lbl">Connectors <span class="muted">— ${layout.name}</span></span>
+    <div class="layout-slots">${layout.slots.map((s) => {
+      const mine = given.filter((e) => e.slot === s.id);
+      return html`<div class="layout-slot" data-slot="${s.id}" data-multi="${s.multi ? '1' : ''}">
+        <label class="layout-slot-lbl">${s.label}</label>
+        ${s.multi
+          ? html`<div class="outputs">${(mine.length ? mine : [undefined]).map((e) => layoutRow(e))}</div>
+            <div><button class="btn secondary small" type="button" data-add-layout-row>+ Add another</button></div>`
+          : html`<input type="text" name="lay_single" list="connector-list" value="${mine[0]?.connector || ''}" placeholder="e.g. PowerCON TRUE1" aria-label="${s.label}">`}
+      </div>`;
+    })}</div>`;
+}
+// What is typed in a layout block, as [{ slot, connector, qty }]
+export function readLayoutBlock(host) {
+  const out = [];
+  for (const slot of host.querySelectorAll('.layout-slot')) {
+    if (slot.dataset.multi) {
+      for (const r of slot.querySelectorAll('.layout-row')) {
+        const connector = r.querySelector('[name=lay_connector]').value.trim();
+        if (connector) out.push({ slot: slot.dataset.slot, connector, qty: Number(r.querySelector('[name=lay_qty]').value) || 1 });
+      }
+    } else {
+      const connector = slot.querySelector('[name=lay_single]').value.trim();
+      if (connector) out.push({ slot: slot.dataset.slot, connector, qty: 1 });
+    }
+  }
+  return out;
+}
+
 // What a product is called in the pick-list: its name, its type and its ends / length, so look-alikes can be told apart
 const productText = (p) => [p.label, `${cap(p.template.category)} ${p.template.type}`, p.details].filter(Boolean).join(' · ');
 
@@ -68,6 +118,7 @@ export function itemFields(item = {}, { barcode = true, containers = [], isNew =
         <div class="outputs" data-outputs>${(outs.length ? outs : [undefined]).map((o) => outputRow(o))}</div>
         <div><button class="btn secondary small" type="button" data-add-output>+ Add another output</button></div>
         <span class="hint">One line per kind of connector, with how many there are — e.g. 6 × 16A Cee (blue) and 2 × 13A.</span></div>
+      <div class="field wide" data-layout data-layout-id="${layoutFor(category, type)?.id ?? ''}" ${layoutFor(category, type) ? '' : 'hidden'}>${layoutBlock(layoutFor(category, type), item.layout_values)}</div>
       ${unitFields ? html`<div class="field"><label for="f-owner">Owner</label>
         <select id="f-owner" name="owner">${app.meta.owners.map((o) => html`<option value="${o}" ${(item.owner || 'company') === o ? 'selected' : ''}>${app.meta.ownerLabels[o]}</option>`)}</select></div>` : ''}
       <div class="field"><label for="f-length">Length (m)</label>
@@ -123,6 +174,13 @@ export function fillItemFields(box, t) {
     const list = outputsOf(t);
     outs.innerHTML = (list.length ? list : [undefined]).map((o) => outputRow(o).toString()).join('');
   }
+  const layoutHost = box.querySelector('[data-layout]');
+  if (layoutHost) {
+    const layout = layoutFor(t.category, t.type);
+    layoutHost.innerHTML = layoutBlock(layout, t.layout_values).toString();
+    layoutHost.dataset.layoutId = String(layout?.id ?? '');
+    layoutHost.hidden = !layout;
+  }
 }
 
 // Centre-crops whatever is chosen to a square and shrinks it, so item/category tiles always line up
@@ -161,6 +219,15 @@ export function wireItemFields(root) {
     box.querySelectorAll('[data-ends]').forEach((f) => { f.hidden = !hasEnds; });
     const isDistro = typeFields(cat.value, type.value) === 'outputs';
     box.querySelectorAll('[data-distro]').forEach((f) => { f.hidden = !isDistro; });
+    // a sub-category with its own connector layout: redraw its boxes (keeping anything typed into a slot it shares)
+    const layout = layoutFor(cat.value, type.value);
+    const host = $('[data-layout]', box);
+    if (host && host.dataset.layoutId !== String(layout?.id ?? '')) {
+      const typed = host.hidden ? [] : readLayoutBlock(host);
+      host.innerHTML = layoutBlock(layout, typed).toString();
+      host.dataset.layoutId = String(layout?.id ?? '');
+    }
+    if (host) host.hidden = !layout;
     if (box.dataset.autoPat) pat.checked = !(cat.value === 'SOUND' && type.value === 'cable');
   };
   cat.addEventListener('change', () => sync(true));
@@ -201,6 +268,21 @@ export function wireItemFields(root) {
 
   // Distro outputs: add / remove lines (the last line is cleared rather than removed)
   box.addEventListener('click', (e) => {
+    // connector layout list slots: add / remove lines (the last line is cleared rather than removed)
+    const addRow = e.target.closest('[data-add-layout-row]');
+    if (addRow) {
+      const rows = addRow.closest('.layout-slot').querySelector('.outputs');
+      rows.insertAdjacentHTML('beforeend', layoutRow().toString());
+      rows.lastElementChild.querySelector('[name=lay_connector]').focus();
+      return;
+    }
+    const rmRow = e.target.closest('[data-remove-layout-row]');
+    if (rmRow) {
+      const rows = rmRow.closest('.outputs').querySelectorAll('.layout-row');
+      if (rows.length > 1) rmRow.closest('.layout-row').remove();
+      else { rows[0].querySelector('[name=lay_qty]').value = 1; rows[0].querySelector('[name=lay_connector]').value = ''; }
+      return;
+    }
     const list = $('[data-outputs]', box);
     if (!list) return;
     if (e.target.closest('[data-add-output]')) {
@@ -239,6 +321,8 @@ export function readItemFields(root) {
       .map((r) => ({ connector: r.querySelector('[name=out_connector]').value.trim(), qty: Number(r.querySelector('[name=out_qty]').value) || 1 }))
       .filter((o) => o.connector); // blank lines are ignored
   }
+  const layoutHost = root.querySelector('[data-layout]');
+  if (layoutHost && !layoutHost.hidden) out.layout_values = readLayoutBlock(layoutHost);
   if (v('barcode')) out.barcode = v('barcode').value.trim();
   if (v('container_id')) out.container_id = v('container_id').value;
   if (v('cost')) out.cost = v('cost').value;

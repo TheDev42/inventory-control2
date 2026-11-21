@@ -132,8 +132,33 @@ export function packedTowards(rq, packed) {
 const normKind = (v) => String(v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 
 export function kindKey(r) {
-  return crypto.createHash('sha1')
-    .update([r.category, r.type, normKind(r.name), normKind(r.male_connector), normKind(r.female_connector),
-      normKind(r.input_connector), r.outputs ?? '', r.length_m ?? ''].join('\u0001'))
-    .digest('hex').slice(0, 16);
+  const parts = [r.category, r.type, normKind(r.name), normKind(r.male_connector), normKind(r.female_connector),
+    normKind(r.input_connector), r.outputs ?? '', r.length_m ?? ''];
+  // only added when set, so every kind that existed before custom connector layouts keeps the key it had
+  if (r.layout_values) parts.push(normKind(r.layout_values));
+  return crypto.createHash('sha1').update(parts.join('\u0001')).digest('hex').slice(0, 16);
 }
+
+/* ---------- custom connector layouts: [{ slot, label, connector, qty }] stored as JSON in items.layout_values ---------- */
+
+// Tolerant reader: the stored JSON, or an already-parsed array. Never throws.
+export function parseLayoutValues(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string' || !value.trim()) return [];
+  try {
+    const v = JSON.parse(value);
+    return Array.isArray(v) ? v.filter((e) => e && e.connector) : [];
+  } catch { return []; }
+}
+
+// "Mains in: PowerCON TRUE1 · DMX out: 2× XLR 5-pin", one entry per slot (in the layout's order)
+export function layoutLines(value) {
+  const bySlot = new Map();
+  for (const e of parseLayoutValues(value)) {
+    const k = e.slot || e.label;
+    if (!bySlot.has(k)) bySlot.set(k, { label: e.label || 'Connector', list: [] });
+    bySlot.get(k).list.push(Number(e.qty) > 1 ? `${e.qty}× ${e.connector}` : e.connector);
+  }
+  return [...bySlot.values()].map((s) => `${s.label}: ${s.list.join(', ')}`);
+}
+export const formatLayout = (value, sep = ' · ') => layoutLines(value).join(sep);

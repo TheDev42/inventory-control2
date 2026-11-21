@@ -1,14 +1,14 @@
-import { api, html, mount, $, $$, qs, debounce, cap, fmtDate, statusBadge, patBadge, ends, itemTitle, ownerBadge, toast, plural, fmtMoney } from '../util.js';
+import { api, html, mount, $, $$, qs, debounce, cap, fmtDate, statusBadge, patBadge, ends, itemTitle, ownerBadge, toast, plural, fmtMoney, fmtKg } from '../util.js';
 import { app } from '../state.js';
 
 // The table stacks related details into one cell so it fits without sideways scrolling (ends and length each get their
 // own column). Clicking a header sorts by its main field; every other field can still be sorted from the "Sort by" list.
 const COLUMNS = [
-  ['barcode', 'Barcode'], ['category', 'Item'], ['male', 'Ends'], ['length', 'Length'], ['status', 'Status & location'], ['pat', 'PAT'], ['created', 'Added'],
+  ['barcode', 'Barcode'], ['category', 'Item'], ['male', 'Ends'], ['length', 'Length'], ['weight', 'Weight'], ['status', 'Status & location'], ['pat', 'PAT'], ['created', 'Added'],
 ];
 const SORT_OPTIONS = [
   ['barcode', 'Barcode'], ['category', 'Category'], ['type', 'Type'], ['name', 'Description'],
-  ['male', 'Male end'], ['female', 'Female end'], ['length', 'Length'],
+  ['male', 'Male end'], ['female', 'Female end'], ['length', 'Length'], ['weight', 'Weight'],
   ['status', 'Status'], ['owner', 'Owner'], ['rental', 'Rental'], ['container', 'Container'], ['location', 'Location'],
   ['pat', 'PAT status'], ['last_pat', 'Last PAT'], ['next_pat', 'PAT due'], ['created', 'Date added'],
 ];
@@ -93,6 +93,9 @@ export default async function inventoryView({ el, query, isActive }) {
       <label class="ctx-field">Set power to
         <input id="bulk-power" type="number" step="any" min="0" inputmode="decimal" placeholder="W e.g. 150" aria-label="New power consumption in watts" style="width:100px"></label>
       <button class="btn small" type="button" data-bulk="apply-power">Apply</button>
+      <label class="ctx-field">Hire site
+        <select id="bulk-hire" aria-label="Offer on the hire site"><option value="1">Not for hire</option><option value="0">Offer for hire</option></select></label>
+      <button class="btn small" type="button" data-bulk="apply-hire" title="Barcodes that are not for hire are never counted on the public hire site">Apply</button>
       ${lastTotal > n ? html`<button class="btn ghost small" type="button" data-bulk="all">Select all ${Math.min(lastTotal, MAX_BULK)} matching</button>` : ''}
       <button class="btn ghost small" type="button" data-bulk="clear">Clear</button>
     </div>` : html``);
@@ -153,9 +156,10 @@ export default async function inventoryView({ el, query, isActive }) {
           <tr class="clickable ${it.status === 'on_rental' ? 'is-out' : it.status === 'lost' ? 'is-lost' : it.status === 'sold' ? 'is-sold' : ''}" data-id="${it.id}" data-product="${it.product_key}" title="Open the product page (click the barcode for this one item)">
             <td class="ck">${gapMark(data.items, i)}<input type="checkbox" class="inv-check" data-id="${it.id}" ${selected.has(it.id) ? 'checked' : ''} aria-label="Tick ${it.barcode}"></td>
             <td><a class="barcode" href="#/items/${it.id}" title="Open this one item">${it.barcode}</a></td>
-            <td><div class="cell-main"><a class="plain-link" href="#/products/${it.product_key}">${it.name || itemTitle(it)}</a> ${ownerBadge(it)}</div>${it.name ? html`<div class="cell-sub">${itemTitle(it)}</div>` : ''}</td>
+            <td><div class="cell-main"><a class="plain-link" href="#/products/${it.product_key}">${it.name || itemTitle(it)}</a> ${ownerBadge(it)}${it.unrentable ? html` <span class="badge st-dis" title="Not counted on the public hire site"><span class="ico" aria-hidden="true">⊘</span>Not for hire</span>` : ''}</div>${it.name ? html`<div class="cell-sub">${itemTitle(it)}</div>` : ''}</td>
             <td>${ends(it)}</td>
             <td class="nowrap">${it.length_m != null ? `${it.length_m} m` : ''}</td>
+            <td class="nowrap num">${it.weight_kg != null ? fmtKg(it.weight_kg) : html`<span class="muted" title="No weight recorded">—</span>`}</td>
             <td>${statusBadge(it.status)}
               ${it.rental_id ? html`<div class="cell-sub">Rental: <a href="#/rentals/${it.rental_id}">${it.rental_name}</a></div>` : ''}
               ${it.container_id ? html`<div class="cell-sub">Container: <a href="#/containers/${it.container_id}">${it.container_name}</a></div>` : ''}
@@ -250,6 +254,16 @@ export default async function inventoryView({ el, query, isActive }) {
         toast(res.updated
           ? `Weight of ${plural(res.updated, 'item')} set to ${res.weight} kg`
           : `Nothing to change: already ${res.weight} kg`, res.updated ? 'ok' : 'info');
+        selected.clear();
+        load();
+      } catch (err) { toast(err.message, 'error', 5000); }
+    } else if (act === 'apply-hire') {
+      const unrentable = $('#bulk-hire', el).value === '1';
+      try {
+        const res = await api.post('/api/items/unrentable', { itemIds: [...selected], unrentable });
+        toast(res.updated
+          ? `${plural(res.updated, 'item')} ${unrentable ? 'marked not for hire' : 'offered for hire again'}`
+          : `Nothing to change: already ${unrentable ? 'not for hire' : 'offered for hire'}`, res.updated ? 'ok' : 'info');
         selected.clear();
         load();
       } catch (err) { toast(err.message, 'error', 5000); }

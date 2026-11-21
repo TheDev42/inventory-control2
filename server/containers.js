@@ -1,7 +1,8 @@
 import { db, all, get, run, tx, nowIso, today, logEvent, HttpError, ensureColumn } from './db.js';
 import { barcodeTaken, itemSelect, getItem, describeItem } from './items.js';
-import { normalizeBarcode } from './catalog.js';
+import { normalizeBarcode, kindKey } from './catalog.js';
 import { contentsLines } from './label.js';
+import { kindIndex } from './kits.js';
 
 const str = (v) => {
   if (v === undefined || v === null) return null;
@@ -18,6 +19,26 @@ const kindOf = (v) => (v === 'temporary' ? 'temporary' : 'permanent');
 ensureColumn('containers', 'closed_at', 'TEXT');
 ensureColumn('containers', 'closed_contents', 'TEXT'); // JSON snapshot of what was stored in it when it was closed
 ensureColumn('containers', 'weight_kg', 'REAL'); // what the empty case weighs; when set, its label shows GROSS weight (case + contents) instead of NET
+ensureColumn('containers', 'is_case', 'INTEGER NOT NULL DEFAULT 0'); // 1 = a Case: always holds the same things (see case_contents)
+
+// A Case's expected contents: how many of each kind of item (product) belong in it — e.g. 3 × 13A plug, 2 × charger,
+// 1 × remote. kind_key is the same hash the Stock overview uses; label / details / category / type are a snapshot, for
+// when none of that kind is left.
+db.exec(`
+CREATE TABLE IF NOT EXISTS case_contents (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  container_id INTEGER NOT NULL REFERENCES containers(id) ON DELETE CASCADE,
+  kind_key TEXT NOT NULL,
+  qty INTEGER NOT NULL DEFAULT 1,
+  label TEXT,
+  details TEXT,
+  category TEXT,
+  type TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (container_id, kind_key)
+);
+CREATE INDEX IF NOT EXISTS idx_case_contents ON case_contents(container_id);
+`);
 
 // Blank = not set. Anything else must be a weight in kg.
 function caseWeight(v) {
@@ -26,6 +47,9 @@ function caseWeight(v) {
   if (!Number.isFinite(Number(s)) || Number(s) < 0) throw new HttpError(400, `Invalid weight "${v}"`);
   return Number(s);
 }
+
+// A checkbox from a form ("on"), a boolean or 1/0
+const isCaseFlag = (v) => (v === true || v === 1 || ['1', 'on', 'true', 'yes'].includes(String(v ?? '').toLowerCase()) ? 1 : 0);
 
 // Running counters that must never go backwards, even when the rows they numbered are deleted
 db.exec('CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL)');
@@ -85,7 +109,87 @@ export function containerDetail(id) {
   ).map((r) => ({ ...r, items: lines.filter((l) => l.line_rental_id === r.id) }));
   let closedContents = [];
   try { closedContents = container.closed_contents ? JSON.parse(container.closed_contents) : []; } catch { /* unreadable snapshot: show none */ }
-  return { container, items, onRental: rental?.id ? rental : null, history, closedContents };
+  return { container, items, onRental: rental?.id ? rental : null, history, closedContents, ...(container.is_case ? caseCheck(id, items) : {}) };
+}
+
+/* ---------- Cases: the same things in them every time ---------- */
+
+// Expected contents next to what is actually in the case right now. `expected`: each kind it should hold, with how many
+// are in it (`actual`); `unexpected`: kinds in it that are not on its list.
+function caseCheck(id, items) {
+  const index = kindIndex();
+  const counts = new Map();
+  for (const it of items) {
+    const k = kindKey(it);
+    if (!counts.has(k)) counts.set(k, { kind_key: k, count: 0, sample: it, barcodes: [] });
+    const c = counts.get(k);
+    c.count++;
+    c.barcodes.push({ id: it.id, barcode: it.barcode });
+  }
+  const expected = all('SELECT * FROM case_contents WHERE container_id = ? ORDER BY id', id).map((r) => {
+    const k = index.get(r.kind_key);
+    return {
+      id: r.id, kind_key: r.kind_key, qty: r.qty, actual: counts.get(r.kind_key)?.count || 0,
+      label: k?.label ?? r.label, details: k ? k.details : r.details, category: k?.category ?? r.category, type: k?.type ?? r.type,
+      in_stock: k?.available ?? 0,
+    };
+  });
+  const listed = new Set(expected.map((e) => e.kind_key));
+  const unexpected = [...counts.values()].filter((c) => !listed.has(c.kind_key)).map((c) => ({
+    kind_key: c.kind_key, count: c.count, barcodes: c.barcodes,
+    label: index.get(c.kind_key)?.label ?? ((c.sample.name || '').trim() || `${c.sample.category} ${c.sample.type}`),
+    details: index.get(c.kind_key)?.details ?? null,
+  }));
+  const short = expected.reduce((n, e) => n + Math.max(0, e.qty - e.actual), 0);
+  return { expected, unexpected, caseStatus: { short, extra: unexpected.reduce((n, u) => n + u.count, 0) + expected.reduce((n, e) => n + Math.max(0, e.actual - e.qty), 0), complete: expected.length > 0 && !short } };
+}
+
+function caseQty(v) {
+  const n = v === undefined || v === null || v === '' ? 1 : Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 999) throw new HttpError(400, 'Quantity must be a whole number from 1 to 999');
+  return n;
+}
+
+// Adds a kind of item to a Case's expected contents: `kindKey` (picked from the list) or `barcode` (any item of that
+// kind, scanned). Adding a kind that is already on the list just changes its quantity.
+export function addCaseContent(id, { kindKey: key, barcode, qty } = {}) {
+  const container = getContainer(id);
+  if (!container) throw new HttpError(404, 'Container not found');
+  if (!container.is_case) throw new HttpError(409, `${container.name} is not set up as a Case`);
+  const n = caseQty(qty);
+  let k = String(key ?? '').trim();
+  if (!k) {
+    const code = normalizeBarcode(barcode);
+    if (!code) throw new HttpError(400, 'Choose a kind of item, or scan one of its barcodes');
+    const item = get('SELECT * FROM items WHERE barcode = ?', code);
+    if (!item) throw new HttpError(404, `No item has the barcode ${code}`);
+    k = kindKey(item);
+  }
+  if (!/^[a-f0-9]{16}$/.test(k)) throw new HttpError(400, 'Invalid kind of item');
+  const kind = kindIndex().get(k);
+  if (!kind) throw new HttpError(404, 'There are no items of that kind');
+  const existing = get('SELECT id FROM case_contents WHERE container_id = ? AND kind_key = ?', id, k);
+  if (existing) run('UPDATE case_contents SET qty = ?, label = ?, details = ?, category = ?, type = ? WHERE id = ?', n, kind.label, kind.details, kind.category, kind.type, existing.id);
+  else {
+    run('INSERT INTO case_contents (container_id, kind_key, qty, label, details, category, type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      id, k, n, kind.label, kind.details, kind.category, kind.type, nowIso());
+  }
+  logEvent({ action: 'case_contents', container, detail: `${container.name} should hold ${n} × ${kind.label}` });
+  return containerDetail(id);
+}
+
+export function updateCaseContent(id, rowId, qty) {
+  const row = get('SELECT * FROM case_contents WHERE id = ? AND container_id = ?', rowId, id);
+  if (!row) throw new HttpError(404, 'Not on this case\'s list');
+  run('UPDATE case_contents SET qty = ? WHERE id = ?', caseQty(qty), rowId);
+  return containerDetail(id);
+}
+
+export function removeCaseContent(id, rowId) {
+  const row = get('SELECT * FROM case_contents WHERE id = ? AND container_id = ?', rowId, id);
+  if (!row) throw new HttpError(404, 'Not on this case\'s list');
+  run('DELETE FROM case_contents WHERE id = ?', rowId);
+  return containerDetail(id);
 }
 
 // Closes a temporary box for good. What was stored in it is written down first (and stays on its page),
@@ -128,8 +232,8 @@ export function createContainer(data) {
     if (!name) throw new HttpError(400, 'Name is required');
     const clash = barcodeTaken(barcode);
     if (clash) throw new HttpError(409, `Barcode ${barcode} is already used by a ${clash}`);
-    const res = run('INSERT INTO containers (barcode, name, location, notes, kind, weight_kg, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      barcode, name, str(data.location), str(data.notes), kind, weight, nowIso());
+    const res = run('INSERT INTO containers (barcode, name, location, notes, kind, weight_kg, is_case, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      barcode, name, str(data.location), str(data.notes), kind, weight, isCaseFlag(data.is_case), nowIso());
     const container = getContainer(Number(res.lastInsertRowid));
     logEvent({ action: 'container_created', container, detail: `${kind === 'temporary' ? 'Temporary box' : 'Container'} "${name}" created` });
     return container;
@@ -148,8 +252,8 @@ export function updateContainer(id, data) {
     const clash = barcodeTaken(barcode);
     if (clash) throw new HttpError(409, `Barcode ${barcode} is already used by a ${clash}`);
   }
-  run('UPDATE containers SET barcode=?, name=?, location=?, notes=?, kind=?, weight_kg=? WHERE id=?',
-    barcode, name, str(merged.location), str(merged.notes), kindOf(merged.kind), caseWeight(merged.weight_kg), id);
+  run('UPDATE containers SET barcode=?, name=?, location=?, notes=?, kind=?, weight_kg=?, is_case=? WHERE id=?',
+    barcode, name, str(merged.location), str(merged.notes), kindOf(merged.kind), caseWeight(merged.weight_kg), isCaseFlag(merged.is_case), id);
   return getContainer(id);
 }
 
@@ -199,9 +303,13 @@ export function closeFinishedTemporary() {
 
 // What goes on a case label. If the case is packed for an active rental, the contents are the lines packed into it
 // on that rental (and client / event / start date / "2 of 3" come from that rental). Otherwise it is whatever is in the case.
-export function labelData(id) {
+// `rentalId`: the label for this case on that particular rental (used to print every label of a job at once).
+export function labelData(id, rentalId = null) {
   const { container, items } = containerDetail(id);
-  const active = get(
+  const active = rentalId
+    ? get(`SELECT rc.rental_id, r.name AS rental_name, r.customer, r.start_date FROM rental_cases rc JOIN rentals r ON r.id = rc.rental_id
+           WHERE rc.container_id = ? AND rc.rental_id = ?`, id, rentalId)
+    : get(
     `SELECT rc.rental_id, r.name AS rental_name, r.customer, r.start_date FROM rental_cases rc JOIN rentals r ON r.id = rc.rental_id
      WHERE rc.container_id = ? AND rc.returned_at IS NULL AND r.status = 'active' ORDER BY rc.id DESC LIMIT 1`, id);
   if (active) {
@@ -222,8 +330,8 @@ export function labelData(id) {
 }
 
 // Starting values for the "print label" form
-export function labelDefaults(id) {
-  const d = labelData(id);
+export function labelDefaults(id, rentalId = null) {
+  const d = labelData(id, rentalId);
   // NET weight: the contents' weights added up. When the case has a weight of its own that is added on too, and
   // the figure is the GROSS weight instead. Items with no weight set
   // can't be counted, so the form is told how many there are.

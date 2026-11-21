@@ -60,7 +60,7 @@ export function dashboard() {
 export function overview(ownerFilter, { withSets = false } = {}) {
   const owner = ownerFilter ? parseOwner(ownerFilter) : null;
   const rows = all(
-    `SELECT id, category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, length_m, status, owner, cost, replacement_cost
+    `SELECT id, category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, layout_values, length_m, status, owner, cost, replacement_cost, weight_kg
      FROM items WHERE status != 'sold' ${owner ? 'AND owner = ?' : ''} ORDER BY id`,
     ...(owner ? [owner] : [])
   );
@@ -69,18 +69,25 @@ export function overview(ownerFilter, { withSets = false } = {}) {
   let totalCost = 0;
   let totalReplacement = 0;
   let replacementMissing = 0;
+  let costMissing = 0;
+  let totalWeight = 0;
+  let weightMissing = 0;
   for (const r of rows) {
     totalCost += r.cost || 0;
     totalReplacement += r.replacement_cost || 0;
+    totalWeight += r.weight_kg || 0;
     if (r.replacement_cost == null) replacementMissing++;
+    if (r.cost == null) costMissing++;
+    if (r.weight_kg == null) weightMissing++;
     if (sets?.memberIds.has(r.id)) continue; // counted on its linked set's line instead
     const key = kindKey(r); // same hash hire.js and rentals.js use, so a requirement can reference one of these groups directly
     let g = groups.get(key);
     if (!g) {
-      g = { key, category: r.category, type: r.type, outputs: r.outputs, length_m: r.length_m, personal: 0, total: 0, available: 0, on_rental: 0, repair: 0, lost: 0, disassembled: 0, replacement_cost: 0, replacement_missing: 0, spellings: {}, also: new Map() };
+      g = { key, category: r.category, type: r.type, outputs: r.outputs, layout_values: r.layout_values, length_m: r.length_m, personal: 0, total: 0, available: 0, on_rental: 0, repair: 0, lost: 0, disassembled: 0, replacement_cost: 0, replacement_missing: 0, weight_kg: 0, weight_missing: 0, spellings: {}, also: new Map() };
       groups.set(key, g);
     }
     if (r.replacement_cost == null) g.replacement_missing++; else g.replacement_cost += r.replacement_cost;
+    if (r.weight_kg == null) g.weight_missing++; else g.weight_kg += r.weight_kg;
     // a second category/type on any of its items lists the whole kind under that category as well
     if (r.category2 && r.type2 && !(r.category2 === g.category && r.type2 === g.type)) g.also.set(`${r.category2}/${r.type2}`, { category: r.category2, type: r.type2 });
     g.total++;
@@ -108,6 +115,9 @@ export function overview(ownerFilter, { withSets = false } = {}) {
   totals.total_cost = totalCost;
   totals.total_replacement_cost = totalReplacement;
   totals.replacement_missing = replacementMissing;
+  totals.cost_missing = costMissing;
+  totals.total_weight = totalWeight;
+  totals.weight_missing = weightMissing;
   totals.items = rows.length; // every item, however it is listed (a linked set is one line but several items)
   totals.sets = sets ? sets.lines.reduce((n, l) => n + l.total, 0) : 0;
   return { groups: list, totals, sold: get(`SELECT COUNT(*) AS n FROM items WHERE status = 'sold'`).n };

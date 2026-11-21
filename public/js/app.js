@@ -17,6 +17,7 @@ import patView from './views/pat.js';
 import bulkView from './views/bulk.js';
 import hireView from './views/hire.js';
 import categoriesView from './views/categories.js';
+import layoutView from './views/layout.js';
 
 const NAV = [
   ['Overview', [['dashboard', 'Dashboard', '/dashboard'], ['overview', 'Stock overview', '/overview']]],
@@ -42,6 +43,8 @@ const ROUTES = [
   [/^\/bulk$/, bulkView, '/bulk'],
   [/^\/hire$/, hireView, '/hire'],
   [/^\/categories$/, categoriesView, '/categories'],
+  [/^\/categories\/layouts\/new$/, layoutView, '/categories'],
+  [/^\/categories\/layouts\/(\d+)$/, layoutView, '/categories'],
 ];
 
 let current = null;

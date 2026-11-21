@@ -5,7 +5,7 @@
    pictures and about-text an admin adds, and the hire requests customers send in. */
 import crypto from 'node:crypto';
 import { all, get, run, tx, db, nowIso, today, logEvent, HttpError, ensureColumn } from './db.js';
-import { cap, formatOutputs, kindKey, packedTowards } from './catalog.js';
+import { cap, formatOutputs, formatLayout, kindKey, packedTowards } from './catalog.js';
 import { createRental as createRentalRow } from './rentals.js';
 import { hireSets } from './kits.js';
 import { categoryOrder } from './categories.js';
@@ -75,7 +75,25 @@ CREATE TABLE IF NOT EXISTS hire_images (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_hire_images_key ON hire_images(key);
+
+-- Multi-part items: several kinds that only work together, hired as ONE item with a set number of each — e.g.
+-- 1 transmitter + 1 receiver + 4 belt packs. It is free only when there are enough free of every part, and a booking
+-- of it counts as packed once a complete set of parts is on the rental. Its picture, wording, order and section live in
+-- hire_meta under the key "b-<id>". A kind can be part of one multi-part item, and is then not listed on its own.
+CREATE TABLE IF NOT EXISTS hire_bundles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hire_bundle_parts (
+  kind_key TEXT PRIMARY KEY,
+  bundle_id INTEGER NOT NULL REFERENCES hire_bundles(id) ON DELETE CASCADE,
+  qty INTEGER NOT NULL DEFAULT 1,
+  added_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hire_bundle_parts ON hire_bundle_parts(bundle_id);
 `);
+ensureColumn('hire_meta', 'hidden', 'INTEGER NOT NULL DEFAULT 0'); // scope='type': 1 = this item (a whole kind, combined item, set…) is not listed on the site
 ensureColumn('hire_meta', 'section', 'TEXT'); // only meaningful for scope='type': groups it under a heading within its sub-category
 ensureColumn('hire_meta', 'hide_secondary', 'INTEGER NOT NULL DEFAULT 0'); // scope='type': 1 = list it under its main sub-category only, not its second one
 ensureColumn('hire_meta', 'sort_order', 'INTEGER'); // manual display order; NULL sorts after everything that has been arranged
@@ -100,7 +118,11 @@ const bySortOrder = (fallback) => (a, b) => {
 // A combined item's key: "g-12". Ordinary kinds are 16 hex characters (catalog.js kindKey).
 export const groupKey = (id) => `g-${id}`;
 const groupIdOf = (key) => (/^g-\d{1,9}$/.test(String(key)) ? Number(String(key).slice(2)) : null);
-const ITEM_KEY = /^(?:[a-f0-9]{16}|g-\d{1,9})$/;
+// A multi-part item's key: "b-3"
+export const bundleKey = (id) => `b-${id}`;
+const bundleIdOf = (key) => (/^b-\d{1,9}$/.test(String(key)) ? Number(String(key).slice(2)) : null);
+const ITEM_KEY = /^(?:[a-f0-9]{16}|g-\d{1,9}|b-\d{1,9})$/;
+const KIND_KEY = /^[a-f0-9]{16}$/;
 // A linked set's key: "s-" + 16 hex characters (kits.js setKeyOf). It has a picture and wording like any item, but
 // cannot be put in a combined item.
 const SET_KEY = /^s-[a-f0-9]{16}$/;
@@ -120,21 +142,21 @@ function stockRows(startDate, endDate) {
   if (isDate(startDate) && isDate(endDate)) {
     const t = today(); // generated here, never user input, so it is safe to inline
     return all(
-      `SELECT i.id, i.category, i.type, i.category2, i.type2, i.name, i.male_connector, i.female_connector, i.input_connector, i.outputs, i.length_m,
+      `SELECT i.id, i.category, i.type, i.category2, i.type2, i.name, i.male_connector, i.female_connector, i.input_connector, i.outputs, i.layout_values, i.length_m,
          (i.status IN ('lost','disassembled','repair')
           OR EXISTS (SELECT 1 FROM rental_items ri JOIN rentals r ON r.id = ri.rental_id
                      WHERE ri.item_id = i.id AND ri.outcome IS NULL AND r.status = 'active'
                        AND (r.start_date IS NULL OR r.start_date <= ?)
                        AND (r.end_date IS NULL OR r.end_date >= ?
                             OR (r.end_date < '${t}' AND i.status = 'on_rental')))) AS busy
-       FROM items i WHERE i.status != 'sold' ORDER BY i.id`,
+       FROM items i WHERE i.status != 'sold' AND i.unrentable = 0 ORDER BY i.id`,
       endDate, startDate
     );
   }
   return all(
-    `SELECT id, category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, length_m,
+    `SELECT id, category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, layout_values, length_m,
        (status != 'in_stock') AS busy
-     FROM items WHERE status != 'sold' ORDER BY id`
+     FROM items WHERE status != 'sold' AND unrentable = 0 ORDER BY id`
   );
 }
 
@@ -153,7 +175,7 @@ function reservedByKind(startDate, endDate) {
   );
   if (!reqRows.length) return reserved;
   const packedRows = all(
-    `SELECT ri.rental_id, i.category, i.type, i.name, i.male_connector, i.female_connector, i.input_connector, i.outputs, i.length_m
+    `SELECT ri.rental_id, i.category, i.type, i.name, i.male_connector, i.female_connector, i.input_connector, i.outputs, i.layout_values, i.length_m
      FROM rental_items ri JOIN items i ON i.id = ri.item_id JOIN rentals r ON r.id = ri.rental_id
      WHERE ri.outcome IS NULL AND r.status = 'active' AND (r.start_date IS NULL OR r.start_date <= ?) AND (r.end_date IS NULL OR r.end_date >= ?)`,
     endDate, startDate
@@ -193,6 +215,7 @@ export function detailLine(g) {
   } else if (g.male_connector || g.female_connector) {
     parts.push([g.male_connector, g.female_connector].filter(Boolean).join(' to '));
   }
+  if (g.layout_values) parts.push(formatLayout(g.layout_values, ', '));
   if (g.length_m != null) parts.push(`${g.length_m} m`);
   return parts.join(' / ') || null;
 }
@@ -201,17 +224,22 @@ export function detailLine(g) {
 function groupTypes(startDate, endDate) {
   const dated = isDate(startDate) && isDate(endDate);
   const groups = new Map();
-  const rows = stockRows(startDate, endDate);
+  const rows = stockRows(startDate, endDate); // barcodes marked not for hire are already left out
+  // Kinds hidden from the site (e.g. remote controls) are left out of linked sets, so a set is hired without them.
+  // They are still listed (tagged `hidden`) so the admin can switch them back on; the public site drops them.
+  const hiddenKeys = new Set(all(`SELECT key FROM hire_meta WHERE scope = 'type' AND hidden = 1`).map((m) => m.key));
+  const keyOf = new Map(rows.map((r) => [r.id, kindKey(r)]));
   // items linked together (pairs and children) are hired as one set, so they are not listed on their own
-  const sets = hireSets(new Set(rows.filter((r) => r.busy).map((r) => r.id)));
+  const sets = hireSets(new Set(rows.filter((r) => r.busy).map((r) => r.id)),
+    (it) => it.unrentable || hiddenKeys.has(keyOf.get(it.id) ?? kindKey(it)));
   for (const r of rows) {
     if (sets.memberIds.has(r.id)) continue;
-    const key = kindKey(r);
+    const key = keyOf.get(r.id);
     let g = groups.get(key);
     if (!g) {
       g = {
         key, category: r.category, type: r.type, subcategory: subSlug(r.category, r.type),
-        outputs: r.outputs, length_m: r.length_m, total: 0, available: 0, spellings: {}, also: new Map(),
+        outputs: r.outputs, layout_values: r.layout_values, length_m: r.length_m, total: 0, available: 0, spellings: {}, also: new Map(),
       };
       groups.set(key, g);
     }
@@ -231,7 +259,7 @@ function groupTypes(startDate, endDate) {
   const reservedKinds = dated ? reservedByKind(startDate, endDate) : null;
   if (reservedKinds) for (const g of groups.values()) g.available = Math.max(0, g.available - (reservedKinds.get(g.key) || 0));
   const commonest = (m) => (m ? [...m.entries()].sort((a, b) => b[1] - a[1])[0][0] : null);
-  const metaByKey = new Map(all(`SELECT key, label, about, section, sort_order, hide_secondary, image IS NOT NULL AS has_image FROM hire_meta WHERE scope = 'type'`).map((m) => [m.key, m]));
+  const metaByKey = new Map(all(`SELECT key, label, about, section, sort_order, hide_secondary, hidden, image IS NOT NULL AS has_image FROM hire_meta WHERE scope = 'type'`).map((m) => [m.key, m]));
   const extras = extraImageIds();
   const list = [...groups.values()].map(({ spellings, also, ...g }) => {
     const out = {
@@ -253,8 +281,12 @@ function groupTypes(startDate, endDate) {
     out.details = detailLine(out);
     return out;
   });
-  list.push(...combinedItems(list, metaByKey, reservedKinds || new Map(), extras));
+  // kinds hidden from the site are not put into combined items or multi-part items
+  const shown = list.filter((k) => !hiddenKeys.has(k.key));
+  list.push(...bundleItems(shown, metaByKey, reservedKinds || new Map(), extras));
+  list.push(...combinedItems(shown.filter((k) => !k.bundle), metaByKey, reservedKinds || new Map(), extras));
   list.push(...setItems(sets.lines, metaByKey, reservedKinds || new Map(), extras));
+  for (const t of list) t.hidden = !!metaByKey.get(t.key)?.hidden;
   list.sort(bySortOrder((a, b) => cmpStr(a.label, b.label) || (a.length_m ?? 0) - (b.length_m ?? 0)));
   return list;
 }
@@ -326,13 +358,50 @@ function setItems(lines, metaByKey, reserved, extras) {
   });
 }
 
+// Multi-part items: one listing made of a set number of each of its kinds (each kind is tagged with `bundle`, so the
+// listing leaves it out). How many can be hired is how many complete sets the free stock makes up, less any bookings
+// of it that have not been packed yet. One whose parts are no longer all in stock is not listed.
+function bundleItems(kinds, metaByKey, reserved, extras) {
+  const byKey = new Map(kinds.map((k) => [k.key, k]));
+  const bundles = new Map();
+  for (const p of all(`SELECT p.kind_key, p.qty, b.id, b.name FROM hire_bundle_parts p JOIN hire_bundles b ON b.id = p.bundle_id ORDER BY p.added_at, p.rowid`)) {
+    let b = bundles.get(p.id);
+    if (!b) bundles.set(p.id, (b = { id: p.id, name: p.name, parts: [], missing: false }));
+    const kind = byKey.get(p.kind_key);
+    if (!kind) { b.missing = true; continue; }
+    b.parts.push({ kind, qty: p.qty });
+  }
+  const out = [];
+  for (const b of bundles.values()) {
+    if (b.missing || !b.parts.length) continue;
+    const key = bundleKey(b.id);
+    for (const p of b.parts) p.kind.bundle = key;
+    const home = b.parts[0].kind;
+    const meta = metaByKey.get(key);
+    const sets = (f) => Math.min(...b.parts.map((p) => Math.floor(p.kind[f] / p.qty)));
+    const pieces = b.parts.reduce((n, p) => n + p.qty, 0);
+    out.push({
+      key, bundled: true, category: home.category, type: home.type, subcategory: home.subcategory, also: [],
+      name: b.name, male_connector: null, female_connector: null, input_connector: null, outputs: null, layout_values: null, length_m: null,
+      total: sets('total'), available: Math.max(0, sets('available') - (reserved.get(key) || 0)),
+      label: (meta?.label || b.name).trim(), about: meta?.about || null, section: meta?.section || null,
+      sort_order: meta?.sort_order ?? null, hide_secondary: false, image: !!meta?.has_image, extra_images: extras.get(key) || [],
+      details: `Multi-part item: ${pieces} pieces`,
+      members: b.parts.map((p) => ({ key: p.kind.key, label: p.kind.label, details: p.kind.details, qty: p.qty, total: p.kind.total, available: p.kind.available })),
+      set_keys: Object.fromEntries(b.parts.map((p) => [p.kind.key, p.qty])),
+    });
+  }
+  return out;
+}
+
 // The sub-category tiles on the hire home page.
 // `admin` keeps every kind's second sub-category and its on/off switch; the public site only ever gets
 // the ones that are switched on.
 export function catalogue({ start, end, admin = false, withGrouped = admin } = {}) {
   const everything = groupTypes(start, end);
-  // kinds that are part of a combined item are listed only through it; the admin also gets them (tagged `group`)
-  const types = everything.filter((t) => !t.group);
+  // kinds that are part of a combined or multi-part item are listed only through it; the admin also gets them (tagged
+  // `group` / `bundle`). Anything hidden from the site is only ever sent to the admin.
+  const types = everything.filter((t) => !t.group && !t.bundle && (admin || !t.hidden));
   const metaBySlug = new Map(all(`SELECT key, label, about, sort_order, image IS NOT NULL AS has_image FROM hire_meta WHERE scope = 'subcategory'`).map((m) => [m.key, m]));
   const subs = new Map();
   for (const t of types) {
@@ -372,7 +441,8 @@ export function typePage(key, { start, end } = {}) {
   const c = catalogue({ start, end, withGrouped: true });
   let item = c.types.find((g) => g.key === key);
   if (item?.group) item = c.types.find((g) => g.key === item.group); // an old link to a kind that is now combined
-  if (!item) throw new HttpError(404, 'Not found');
+  else if (item?.bundle) item = c.types.find((g) => g.key === item.bundle); // …or part of a multi-part item
+  if (!item || item.hidden) throw new HttpError(404, 'Not found');
   return { item, subcategory: c.subcategories.find((s) => s.slug === item.subcategory) || null, dated: c.dated };
 }
 
@@ -419,14 +489,16 @@ export function reorder(entries) {
 export const getImage = (scope, key) =>
   get('SELECT image, image_mime, updated_at FROM hire_meta WHERE scope = ? AND key = ? AND image IS NOT NULL', scope, key);
 
-export function saveMeta(scope, key, { label, about, image, imageMime, clearImage, hideSecondary } = {}) {
+export function saveMeta(scope, key, { label, about, image, imageMime, clearImage, hideSecondary, hidden } = {}) {
   if (!SCOPES.has(scope)) throw new HttpError(400, 'Unknown scope');
   if (!/^[a-z0-9-]{1,80}$/.test(String(key))) throw new HttpError(400, 'Invalid key');
-  // A combined item's name is the combined item's own name, not an override on top of one
+  // A combined (or multi-part) item's name is that item's own name, not an override on top of one
   const gid = scope === 'type' ? groupIdOf(key) : null;
-  if (gid && label !== undefined) {
+  const bid = scope === 'type' ? bundleIdOf(key) : null;
+  if ((gid || bid) && label !== undefined) {
     const name = String(label ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
-    if (name) run('UPDATE hire_groups SET name = ? WHERE id = ?', name, gid);
+    if (name && gid) run('UPDATE hire_groups SET name = ? WHERE id = ?', name, gid);
+    if (name && bid) run('UPDATE hire_bundles SET name = ? WHERE id = ?', name, bid);
     label = null;
   }
   const existing = get('SELECT * FROM hire_meta WHERE scope = ? AND key = ?', scope, key);
@@ -440,6 +512,7 @@ export function saveMeta(scope, key, { label, about, image, imageMime, clearImag
     image: existing?.image ?? null,
     image_mime: existing?.image_mime ?? null,
     hide_secondary: hideSecondary === undefined ? existing?.hide_secondary ?? 0 : hideSecondary ? 1 : 0,
+    hidden: scope !== 'type' ? 0 : hidden === undefined ? existing?.hidden ?? 0 : hidden ? 1 : 0,
   };
   if (clearImage) {
     row.image = null;
@@ -451,12 +524,15 @@ export function saveMeta(scope, key, { label, about, image, imageMime, clearImag
     row.image_mime = imageMime;
   }
   run(
-    `INSERT INTO hire_meta (scope, key, label, about, image, image_mime, hide_secondary, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO hire_meta (scope, key, label, about, image, image_mime, hide_secondary, hidden, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (scope, key) DO UPDATE SET label=excluded.label, about=excluded.about, image=excluded.image,
-       image_mime=excluded.image_mime, hide_secondary=excluded.hide_secondary, updated_at=excluded.updated_at`,
-    scope, key, row.label, row.about, row.image, row.image_mime, row.hide_secondary, nowIso()
+       image_mime=excluded.image_mime, hide_secondary=excluded.hide_secondary, hidden=excluded.hidden, updated_at=excluded.updated_at`,
+    scope, key, row.label, row.about, row.image, row.image_mime, row.hide_secondary, row.hidden, nowIso()
   );
-  return { ok: true, scope, key, label: row.label, about: row.about, image: !!row.image };
+  if (hidden !== undefined && !!existing?.hidden !== !!row.hidden) {
+    logEvent({ action: 'hire_listing', detail: row.hidden ? `${row.label || key} hidden from the hire site` : `${row.label || key} listed on the hire site again` });
+  }
+  return { ok: true, scope, key, label: row.label, about: row.about, image: !!row.image, hidden: !!row.hidden };
 }
 
 /* ---------- more pictures of an item (its own page only) ---------- */
@@ -507,7 +583,8 @@ export function combineKinds(name, keys) {
   const list = [...new Set(keys.map(String))];
   if (list.length < 2) throw new HttpError(400, 'Tick at least two items to combine');
   if (list.some((k) => SET_KEY.test(k))) throw new HttpError(400, 'A linked set cannot be combined with other items');
-  if (list.length > 200 || list.some((k) => !ITEM_KEY.test(k))) throw new HttpError(400, 'Invalid item');
+  if (list.length > 200 || list.some((k) => !ITEM_KEY.test(k) || bundleIdOf(k))) throw new HttpError(400, 'Invalid item');
+  if (list.some((k) => get('SELECT 1 AS x FROM hire_bundle_parts WHERE kind_key = ?', k))) throw new HttpError(409, 'Part of a multi-part item cannot also be combined — take it out of the multi-part item first');
   const nm = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
   const now = nowIso();
   tx(() => {
@@ -548,6 +625,83 @@ export function removeFromGroup(id, kindKey) {
   const res = run('DELETE FROM hire_group_members WHERE group_id = ? AND kind_key = ?', id, String(kindKey));
   if (!res.changes) throw new HttpError(404, 'That item is not part of this combined item');
   if (!get('SELECT 1 FROM hire_group_members WHERE group_id = ?', id)) dropGroup(id);
+  return adminCatalogue();
+}
+
+/* ---------- multi-part items (written from the admin app) ---------- */
+
+const dropBundle = (id) => {
+  run('DELETE FROM hire_images WHERE key = ?', bundleKey(id));
+  run('DELETE FROM hire_bundle_parts WHERE bundle_id = ?', id);
+  run('DELETE FROM hire_bundles WHERE id = ?', id);
+  run(`DELETE FROM hire_meta WHERE scope = 'type' AND key = ?`, bundleKey(id));
+};
+
+function partQty(v) {
+  const n = v === undefined || v === null || v === '' ? 1 : Number(v);
+  if (!Number.isInteger(n) || n < 1 || n > 99) throw new HttpError(400, 'Each part needs a quantity from 1 to 99');
+  return n;
+}
+
+// parts: [{ key, qty }] — kinds of item, with how many of each make up one. A brand-new one takes its place in the
+// list, section and picture from the first part. A kind already in another multi-part item is moved into this one.
+export function createBundle(name, parts) {
+  if (!Array.isArray(parts) || !parts.length) throw new HttpError(400, 'Tick the items that make up the multi-part item');
+  if (parts.length > 30) throw new HttpError(400, 'Too many parts (max 30)');
+  const clean = new Map();
+  for (const p of parts) {
+    const key = String(p?.key ?? '');
+    if (!KIND_KEY.test(key)) throw new HttpError(400, 'Only single kinds of item can be parts (not combined items, sets or other multi-part items)');
+    clean.set(key, partQty(p?.qty));
+  }
+  if ([...clean.values()].reduce((a, b) => a + b, 0) < 2) throw new HttpError(400, 'A multi-part item needs at least two pieces');
+  const nm = String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!nm) throw new HttpError(400, 'Give the multi-part item a name');
+  for (const key of clean.keys()) {
+    if (get('SELECT 1 AS x FROM hire_group_members WHERE kind_key = ?', key)) throw new HttpError(409, 'One of those is in a combined item — take it out of that first');
+  }
+  const now = nowIso();
+  tx(() => {
+    const id = Number(run('INSERT INTO hire_bundles (name, created_at) VALUES (?, ?)', nm, now).lastInsertRowid);
+    const keys = [...clean.keys()];
+    const first = keys.map((k) => get(`SELECT * FROM hire_meta WHERE scope = 'type' AND key = ?`, k)).find(Boolean);
+    const withPicture = keys.map((k) => get(`SELECT * FROM hire_meta WHERE scope = 'type' AND key = ? AND image IS NOT NULL`, k)).find(Boolean);
+    run(`INSERT INTO hire_meta (scope, key, image, image_mime, section, sort_order, updated_at) VALUES ('type', ?, ?, ?, ?, ?, ?)`,
+      bundleKey(id), withPicture?.image ?? null, withPicture?.image_mime ?? null, first?.section ?? null, first?.sort_order ?? null, now);
+    for (const [k, qty] of clean) {
+      run(`INSERT INTO hire_bundle_parts (kind_key, bundle_id, qty, added_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (kind_key) DO UPDATE SET bundle_id = excluded.bundle_id, qty = excluded.qty, added_at = excluded.added_at`, k, id, qty, now);
+    }
+    for (const b of all('SELECT id FROM hire_bundles b WHERE NOT EXISTS (SELECT 1 FROM hire_bundle_parts p WHERE p.bundle_id = b.id)')) dropBundle(b.id);
+    logEvent({ action: 'hire_bundle', detail: `Multi-part hire item "${nm}" made from ${clean.size} kind(s)` });
+  });
+  return adminCatalogue();
+}
+
+// Adds a part, or changes how many of it one is made of
+export function setBundlePart(id, key, qty) {
+  if (!get('SELECT 1 AS x FROM hire_bundles WHERE id = ?', id)) throw new HttpError(404, 'Multi-part item not found');
+  if (!KIND_KEY.test(String(key))) throw new HttpError(400, 'Invalid item');
+  if (get('SELECT 1 AS x FROM hire_group_members WHERE kind_key = ?', key)) throw new HttpError(409, 'That is in a combined item — take it out of that first');
+  const n = partQty(qty);
+  tx(() => {
+    run(`INSERT INTO hire_bundle_parts (kind_key, bundle_id, qty, added_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (kind_key) DO UPDATE SET bundle_id = excluded.bundle_id, qty = excluded.qty`, key, id, n, nowIso());
+    for (const b of all('SELECT id FROM hire_bundles b WHERE NOT EXISTS (SELECT 1 FROM hire_bundle_parts p WHERE p.bundle_id = b.id)')) dropBundle(b.id);
+  });
+  return adminCatalogue();
+}
+
+export function removeFromBundle(id, key) {
+  const res = run('DELETE FROM hire_bundle_parts WHERE bundle_id = ? AND kind_key = ?', id, String(key));
+  if (!res.changes) throw new HttpError(404, 'That item is not part of this multi-part item');
+  if (!get('SELECT 1 AS x FROM hire_bundle_parts WHERE bundle_id = ?', id)) dropBundle(id);
+  return adminCatalogue();
+}
+
+export function splitBundle(id) {
+  if (!get('SELECT 1 AS x FROM hire_bundles WHERE id = ?', id)) throw new HttpError(404, 'Multi-part item not found');
+  tx(() => dropBundle(id));
   return adminCatalogue();
 }
 
@@ -592,7 +746,7 @@ export function createRequest(body = {}) {
   for (const l of lines) {
     let t = current.get(String(l?.key ?? ''));
     if (t?.group) t = current.get(t.group); // put in the case before it was combined: book the combined item
-    if (!t) throw new HttpError(409, 'Something in your flight case is no longer listed. Please remove it and try again');
+    if (!t || t.bundle || t.hidden) throw new HttpError(409, 'Something in your flight case is no longer listed. Please remove it and try again');
     const qty = Math.floor(Number(l?.qty));
     if (!Number.isInteger(qty) || qty < 1 || qty > 999) throw new HttpError(400, `Invalid quantity for ${t.label}`);
     const line = byKey.get(t.key);
@@ -600,11 +754,11 @@ export function createRequest(body = {}) {
     byKey.set(t.key, {
       key: t.key, label: t.label, details: t.details, qty, available: t.available,
       // a combined item is printed on the hire sheet under its own name
-      category: t.category, type: t.type, name: t.combined || t.set ? t.label : t.name,
+      category: t.category, type: t.type, name: t.combined || t.set || t.bundled ? t.label : t.name,
       male_connector: t.male_connector, female_connector: t.female_connector,
       input_connector: t.input_connector, outputs: t.outputs, length_m: t.length_m,
       member_keys: t.combined ? JSON.stringify(t.members.map((m) => m.key)) : null,
-      set_keys: t.set ? JSON.stringify(t.set_keys) : null,
+      set_keys: t.set || t.bundled ? JSON.stringify(t.set_keys) : null,
     });
   }
   const clean = [...byKey.values()];
@@ -695,13 +849,16 @@ export function requestPdfData(reference) {
   // Replacement cost of each kind: the newest item of it that has one recorded
   const replacement = new Map();
   for (const it of all('SELECT * FROM items WHERE replacement_cost IS NOT NULL ORDER BY id')) replacement.set(kindKey(it), it.replacement_cost);
-  // a linked set's replacement cost is its parts' added up (unknown if any part has none recorded)
-  const setReplacement = (r) => {
+  // …and weight, the same way
+  const weight = new Map();
+  for (const it of all('SELECT * FROM items WHERE weight_kg IS NOT NULL ORDER BY id')) weight.set(kindKey(it), it.weight_kg);
+  // a linked set's (or multi-part item's) figure is its parts' added up (unknown if any part has none recorded)
+  const setTotal = (r, map) => {
     if (!r.set_keys) return null;
     try {
       const parts = Object.entries(JSON.parse(r.set_keys));
-      if (!parts.every(([k]) => replacement.has(k))) return null;
-      return parts.reduce((s, [k, n]) => s + replacement.get(k) * n, 0);
+      if (!parts.every(([k]) => map.has(k))) return null;
+      return parts.reduce((s, [k, n]) => s + map.get(k) * n, 0);
     } catch { return null; }
   };
   const items = [];
@@ -711,7 +868,8 @@ export function requestPdfData(reference) {
         category: r.category, type: r.type, name: r.name,
         male_connector: r.male_connector, female_connector: r.female_connector,
         input_connector: r.input_connector, outputs: r.outputs, length_m: r.length_m,
-        replacement_cost: setReplacement(r) ?? replacement.get(r.kind_key) ?? null,
+        replacement_cost: setTotal(r, replacement) ?? replacement.get(r.kind_key) ?? null,
+        weight_kg: setTotal(r, weight) ?? weight.get(r.kind_key) ?? null,
       });
     }
   }

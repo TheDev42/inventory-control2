@@ -1,5 +1,5 @@
 import {
-  api, html, mount, $, cap, normalizeBarcode, fmtDate, fmtDateTime, timeAgo, toast, notifyChanged, itemTitle, ends, outputsOf, statusBadge, patBadge, statusLabel, ownerBadge,
+  api, html, mount, $, cap, normalizeBarcode, fmtDate, fmtDateTime, timeAgo, toast, notifyChanged, itemTitle, ends, outputsOf, layoutOf, statusBadge, patBadge, statusLabel, ownerBadge,
 } from '../util.js';
 import { app } from '../state.js';
 import { state as scanState } from '../scanner.js';
@@ -29,7 +29,7 @@ export default async function itemView({ el, args, isActive }) {
         <div>
           <div class="code">${it.barcode}</div>
           <div style="font-size:1.1rem;font-weight:650;margin-top:2px">${itemTitle(it)}${it.name ? html` <span class="muted">— ${it.name}</span>` : ''}</div>
-          <div style="margin-top:8px" class="actions">${statusBadge(it.status)} ${sold ? '' : patBadge(it.pat_status)} ${ownerBadge(it)} ${ends(it)}</div>
+          <div style="margin-top:8px" class="actions">${statusBadge(it.status)} ${sold ? '' : patBadge(it.pat_status)} ${ownerBadge(it)} ${it.unrentable ? html`<span class="badge st-dis" title="Not counted on the public hire site"><span class="ico" aria-hidden="true">⊘</span>Not for hire</span>` : ''} ${ends(it)}</div>
           <div class="muted" style="margin-top:8px">
             ${it.rental_id ? html`${it.status === 'lost' ? 'Lost on' : 'Out on'} rental <a href="#/rentals/${it.rental_id}">${it.rental_name}</a>. ` : ''}
             ${it.container_id ? html`Stored in <a href="#/containers/${it.container_id}">${it.container_name}</a> (${it.container_barcode}). ` : ''}
@@ -103,7 +103,10 @@ export default async function itemView({ el, args, isActive }) {
               ${typeFields(it.category, it.type) === 'outputs' ? html`
                 <dt>Input (in)</dt><dd>${it.input_connector || '—'}</dd>
                 <dt>Outputs (out)</dt><dd>${outputsOf(it).length ? html`<ul class="plain">${outputsOf(it).map((o) => html`<li><strong>${o.qty}×</strong> ${o.connector}</li>`)}</ul>` : '—'}</dd>` : ''}
+              ${layoutOf(it).map((s) => html`<dt>${s.label}</dt><dd>${s.list.join(', ')}</dd>`)}
               <dt>Length</dt><dd>${it.length_m != null ? `${it.length_m} m` : '—'}</dd>
+              <dt>Hire site</dt><dd>${it.unrentable ? html`<span class="badge st-dis"><span class="ico" aria-hidden="true">⊘</span>Not for hire</span>` : 'Offered for hire'}
+                <button class="btn ghost small" type="button" data-act="hire-toggle" title="${it.unrentable ? 'Count this barcode on the public hire site again' : 'Never count this barcode on the public hire site (e.g. a spare kept back). It can still go out on rentals you make yourself.'}">${it.unrentable ? 'Offer for hire' : 'Mark not for hire'}</button></dd>
               <dt>Cost</dt><dd>${it.cost != null ? `£${it.cost.toFixed(2)}` : '—'}</dd>
               <dt>Replacement cost</dt><dd>${it.replacement_cost != null ? `£${it.replacement_cost.toFixed(2)}` : '—'}</dd>
               <dt>Weight</dt><dd>${it.weight_kg != null ? `${it.weight_kg} kg` : '—'}</dd>
@@ -206,6 +209,10 @@ export default async function itemView({ el, args, isActive }) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'return') run(() => api.post(`/api/items/${id}/return`), 'Returned to stock');
     if (act === 'unstore') run(() => api.post(`/api/items/${id}/unstore`), 'Removed from container');
+    if (act === 'hire-toggle') {
+      const off = e.target.closest('[data-act]').textContent.trim() === 'Mark not for hire';
+      run(() => api.post('/api/items/unrentable', { itemIds: [id], unrentable: off }), off ? 'Not for hire: it no longer counts on the hire site' : 'Offered for hire again');
+    }
     if (act === 'delete' && confirm('Delete this item permanently, including its comments and PAT history?')) {
       api.del(`/api/items/${id}`).then(() => { toast('Item deleted', 'ok'); notifyChanged(); location.hash = '#/inventory'; }).catch((err) => toast(err.message, 'error', 5000));
     }

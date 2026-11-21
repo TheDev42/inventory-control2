@@ -5,14 +5,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { all, db, DATA_DIR, HttpError, today } from './db.js';
-import { CONNECTOR_SUGGESTIONS, STATUSES, STATUS_LABEL, PAT_STATUSES, BARCODE_DIGITS, OWNERS, OWNER_LABEL, formatOutputs, kindKey } from './catalog.js';
+import { CONNECTOR_SUGGESTIONS, STATUSES, STATUS_LABEL, PAT_STATUSES, BARCODE_DIGITS, OWNERS, OWNER_LABEL, formatOutputs, formatLayout, kindKey } from './catalog.js';
 import * as items from './items.js';
 import * as rentals from './rentals.js';
 import * as containers from './containers.js';
 import { handleScan } from './scan.js';
 import { dashboard, overview } from './dashboard.js';
 import { writeRentalPdf, pdfName, safeFilename } from './pdf.js';
-import { writeLabelPdf, code128B } from './label.js';
+import { writeLabelPdf, writeLabelsPdf, code128B } from './label.js';
 import * as hire from './hire.js';
 import * as categories from './categories.js';
 import * as products from './products.js';
@@ -63,6 +63,7 @@ app.get('/api/meta', (_req, res) => {
   res.json({
     catalog: categories.getCatalog(),
     typeFields: categories.typeFieldsMap(),
+    layouts: categories.layoutsMap(),
     statuses: STATUSES,
     statusLabels: STATUS_LABEL,
     owners: OWNERS,
@@ -87,6 +88,17 @@ app.post('/api/categories/:category/types', (req, res) => res.status(201).json(c
 app.delete('/api/categories/:category/types/:type', (req, res) => res.json(categories.deleteType(req.params.category, req.params.type)));
 app.put('/api/categories/:category/types/:type', (req, res) => res.json(categories.setTypeFields(req.params.category, req.params.type, req.body?.fields)));
 
+// Custom connector layouts (a sub-category can use one instead of male/female or input/outputs)
+app.get('/api/layouts', (_req, res) => res.json(categories.listLayouts()));
+app.get('/api/layouts/:id', (req, res) => {
+  const l = categories.getLayout(id(req));
+  if (!l) throw new HttpError(404, 'Layout not found');
+  res.json(l);
+});
+app.post('/api/layouts', (req, res) => res.status(201).json(categories.createLayout(req.body || {})));
+app.put('/api/layouts/:id', (req, res) => res.json(categories.updateLayout(id(req), req.body || {})));
+app.delete('/api/layouts/:id', (req, res) => res.json(categories.deleteLayout(id(req))));
+
 /* ---------- scanning ---------- */
 app.post('/api/scan', (req, res) => res.json(handleScan(req.body)));
 
@@ -100,15 +112,17 @@ app.get('/api/items/export.csv', (req, res) => {
   const total = items.listItems({ ...req.query, limit: 1 }).total;
   let list = rows;
   for (let off = 1000; off < total; off += 1000) list = list.concat(items.listItems({ ...req.query, limit: 1000, offset: off }).items);
-  const cols = ['barcode', 'category', 'type', 'category2', 'type2', 'name', 'male_connector', 'female_connector', 'input_connector', 'outputs', 'length_m', 'weight_kg', 'power_w', 'replacement_cost', 'status', 'owner',
-    'rental_name', 'container_name', 'location', 'pat_required', 'pat_status', 'last_pat_date', 'next_pat_due'];
+  const cols = ['barcode', 'category', 'type', 'category2', 'type2', 'name', 'male_connector', 'female_connector', 'input_connector', 'outputs', 'connectors', 'length_m', 'weight_kg', 'power_w', 'replacement_cost', 'status', 'owner',
+    'rental_name', 'container_name', 'location', 'not_for_hire', 'pat_required', 'pat_status', 'last_pat_date', 'next_pat_due'];
+  const value = (r, c) => (c === 'outputs' ? formatOutputs(r.outputs, '; ') : c === 'connectors' ? formatLayout(r.layout_values, '; ')
+    : c === 'not_for_hire' ? (r.unrentable ? 'yes' : '') : r[c]);
   // Guard against spreadsheet formula injection in text cells
   const cell = (v) => {
     let s = v == null ? '' : String(v);
     if (/^[=+\-@\t\r]/.test(s) && Number.isNaN(Number(s))) s = "'" + s;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const csv = [cols.join(','), ...list.map((r) => cols.map((c) => cell(c === 'outputs' ? formatOutputs(r.outputs, '; ') : r[c])).join(','))].join('\r\n');
+  const csv = [cols.join(','), ...list.map((r) => cols.map((c) => cell(value(r, c))).join(','))].join('\r\n');
   res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="inventory-${today()}.csv"` });
   res.send('﻿' + csv);
 });
@@ -124,6 +138,8 @@ app.post('/api/items/replacement-cost', (req, res) => res.json(items.setReplacem
 app.post('/api/items/weight', (req, res) => res.json(items.setWeight(req.body?.itemIds, req.body?.weight)));
 // Set the power consumption (W) of many items at once
 app.post('/api/items/power', (req, res) => res.json(items.setPower(req.body?.itemIds, req.body?.power)));
+// Take barcodes off the public hire site (unrentable: true) or put them back on it
+app.post('/api/items/unrentable', (req, res) => res.json(items.setUnrentable(req.body?.itemIds, !!req.body?.unrentable)));
 app.post('/api/items', (req, res) => res.status(201).json(items.createItem(req.body || {})));
 // null (not a 404) when the barcode is unknown, so the UI can check without a console error
 app.get('/api/items/lookup/:barcode', (req, res) => {
@@ -202,6 +218,27 @@ const sendRentalPdf = (mode, label) => (req, res) => {
   // Upright A4 by default; ?orientation=landscape gives the wide layout
   writeRentalPdf(res, { rental, items: rows, company: COMPANY, mode, orientation: req.query.orientation === 'landscape' ? 'landscape' : 'portrait' });
 };
+// Every case on the job's 4" x 6" label in one PDF (one per page, in box order: "1 of 5", "2 of 5"…), to print in one go
+app.get('/api/rentals/:id/labels.pdf', (req, res) => {
+  const { rental, cases } = rentals.rentalDetail(id(req));
+  if (!cases.length) throw new HttpError(404, 'There are no cases on this rental');
+  const clean = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  const labels = cases.map((c, i) => {
+    const d = containers.labelDefaults(c.container_id, rental.id);
+    try { code128B(d.barcode); } catch (err) { throw new HttpError(400, `${err.message} (case ${d.barcode})`); }
+    return {
+      barcode: d.barcode, name: d.name, client: clean(d.client, 60), event: clean(d.event, 60), date: clean(d.date, 20),
+      box: clean(d.box || `${i + 1} of ${cases.length}`, 20), weight: clean(d.weight, 20), gross: d.gross,
+      contents: d.contents.split(/\r?\n/).map((l) => clean(l, 120)).filter(Boolean).slice(0, 80),
+    };
+  });
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Cache-Control': 'no-store, max-age=0',
+    'Content-Disposition': `${req.query.download === '1' ? 'attachment' : 'inline'}; filename="${pdfName(rental, 'Labels')}"`,
+  });
+  writeLabelsPdf(res, labels, { company: COMPANY, title: `Case labels - ${rental.name}` });
+});
 app.get('/api/rentals/:id/pdf', sendRentalPdf('internal', 'Internal'));
 app.get('/api/rentals/:id/client-pdf', sendRentalPdf('client', 'Client'));
 
@@ -236,6 +273,10 @@ app.get('/api/containers/:id/label.pdf', (req, res) => {
 // Closes temporary boxes that have finished their job (used on a rental, now empty and not on an active rental)
 app.post('/api/containers/clear-temporary', (_req, res) => res.json({ removed: containers.closeFinishedTemporary() }));
 app.post('/api/containers/:id/close', (req, res) => res.json(containers.closeContainer(id(req))));
+// A Case's expected contents (body: { kindKey } or { barcode } of any item of that kind, and qty)
+app.post('/api/containers/:id/contents', (req, res) => res.status(201).json(containers.addCaseContent(id(req), req.body || {})));
+app.put('/api/containers/:id/contents/:rowId', (req, res) => res.json(containers.updateCaseContent(id(req), parseInt(req.params.rowId, 10), req.body?.qty)));
+app.delete('/api/containers/:id/contents/:rowId', (req, res) => res.json(containers.removeCaseContent(id(req), parseInt(req.params.rowId, 10))));
 app.post('/api/containers/:id/empty', (req, res) => res.json({ removed: containers.emptyContainer(id(req)) }));
 
 /* ---------- hire site (admin side: pictures, about text and the requests that come in) ---------- */
@@ -258,6 +299,7 @@ app.put('/api/hire/meta/:scope/:key', (req, res) => {
   const body = req.body || {};
   const patch = { label: body.label, about: body.about, clearImage: body.image === null };
   if (typeof body.hideSecondary === 'boolean') patch.hideSecondary = body.hideSecondary;
+  if (typeof body.hidden === 'boolean') patch.hidden = body.hidden; // true = not listed on the hire site at all
   if (typeof body.image === 'string' && body.image) {
     const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(body.image.trim());
     if (!m) throw new HttpError(400, 'Pictures must be PNG, JPEG or WebP');
@@ -288,6 +330,11 @@ app.post('/api/hire/order', (req, res) => res.json(hire.reorder(req.body)));
 app.post('/api/hire/groups', (req, res) => res.json(hire.combineKinds(req.body?.name, req.body?.keys)));
 app.delete('/api/hire/groups/:id', (req, res) => res.json(hire.splitGroup(id(req))));
 app.delete('/api/hire/groups/:id/members/:key', (req, res) => res.json(hire.removeFromGroup(id(req), String(req.params.key))));
+// Multi-part items: several kinds hired as one, with a set number of each (body: { name, parts: [{ key, qty }] })
+app.post('/api/hire/bundles', (req, res) => res.json(hire.createBundle(req.body?.name, req.body?.parts)));
+app.put('/api/hire/bundles/:id/parts/:key', (req, res) => res.json(hire.setBundlePart(id(req), String(req.params.key), req.body?.qty)));
+app.delete('/api/hire/bundles/:id', (req, res) => res.json(hire.splitBundle(id(req))));
+app.delete('/api/hire/bundles/:id/parts/:key', (req, res) => res.json(hire.removeFromBundle(id(req), String(req.params.key))));
 
 /* ---------- activity + backup ---------- */
 app.get('/api/events', (req, res) => {

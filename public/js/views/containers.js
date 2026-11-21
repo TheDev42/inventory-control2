@@ -23,6 +23,7 @@ export default async function containersView({ el, query, isActive }) {
         <div class="field"><label for="c-name">Name <span id="c-name-req">*</span></label><input id="c-name" name="name" type="text" required placeholder="e.g. Flightcase 12 – 16A leads"></div>
         <div class="field"><label for="c-location">Location</label><input id="c-location" name="location" type="text" placeholder="e.g. Warehouse, bay 3"></div>
         <div class="field"><label for="c-weight">Empty weight (kg)</label><input id="c-weight" name="weight_kg" type="number" step="0.01" min="0" placeholder="optional, e.g. 8.5"></div>
+        <div class="field"><span class="lbl">Case</span><label class="check"><input type="checkbox" name="is_case"> Holds the same items every time</label><span class="hint">You can then list what belongs in it on its page.</span></div>
         <div class="field wide"><label for="c-notes">Notes</label><textarea id="c-notes" name="notes" rows="2"></textarea></div>
       </div>
       <div id="container-error"></div>
@@ -99,7 +100,7 @@ export default async function containersView({ el, query, isActive }) {
     mount($('#container-list', el), list.length ? html`<div class="table-wrap cards containers-table"><table class="data">
       <thead><tr><th>Name</th><th>Barcode</th><th>Location</th><th class="num">Items</th><th>Now</th></tr></thead>
       <tbody>${list.map((c) => html`<tr class="clickable" data-id="${c.id}">
-        <td><a href="#/containers/${c.id}"><strong>${c.name}</strong></a>${c.closed_at ? html` <span class="badge pat-na"><span class="ico">✓</span>Closed</span>` : c.kind === 'temporary' ? html` <span class="badge st-temp"><span class="ico">◷</span>Temporary</span>` : ''}</td>
+        <td><a href="#/containers/${c.id}"><strong>${c.name}</strong></a>${c.is_case ? html` <span class="badge st-rental"><span class="ico">▣</span>Case</span>` : ''}${c.closed_at ? html` <span class="badge pat-na"><span class="ico">✓</span>Closed</span>` : c.kind === 'temporary' ? html` <span class="badge st-temp"><span class="ico">◷</span>Temporary</span>` : ''}</td>
         <td class="barcode">${c.barcode}</td><td>${c.location || ''}</td><td class="num">${c.item_count}</td>
         <td>${c.closed_at ? html`<span class="muted">Closed ${fmtDate(c.closed_at)}</span>` : c.out_rental_id ? html`<span class="badge st-rental"><span class="ico">➜</span>Out</span> <a href="#/rentals/${c.out_rental_id}">${c.out_rental_name}</a>` : html`<span class="muted">Here</span>`}</td></tr>`)}</tbody></table></div>`
       : html`<div class="card"><div class="empty">${emptyText}</div></div>`);

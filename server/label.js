@@ -2,7 +2,7 @@ import PDFDocument from 'pdfkit';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cap, formatOutputs } from './catalog.js';
+import { cap, formatOutputs, formatLayout } from './catalog.js';
 
 /*
  * Case / container labels: 4" x 6" portrait, black on white (for a thermal label printer).
@@ -72,6 +72,7 @@ function itemText(it) {
     const outs = formatOutputs(it.outputs);
     parts.push([it.input_connector && `${it.input_connector} in`, outs && `${outs} out`].filter(Boolean).join(', '));
   }
+  if (it.layout_values) parts.push(formatLayout(it.layout_values, ', '));
   if (it.length_m != null) parts.push(`${it.length_m}m`);
   return parts.join(' ');
 }
@@ -103,11 +104,23 @@ export function labelDate(v) {
 const W = 288; // 4 in, in PDF points
 const H = 432; // 6 in
 
-export function writeLabelPdf(res, { company = 'FaderUp', barcode, name, client, event, date, box, weight, gross = false, contents = [] }) {
-  const bits = code128B(barcode); // throws before anything is written if the barcode can't be printed
-  const doc = new PDFDocument({ size: [W, H], margin: 0, info: { Title: `Box label ${barcode}`, Author: company } });
-  doc.pipe(res);
+export function writeLabelPdf(res, label) {
+  writeLabelsPdf(res, [label], { company: label.company, title: `Box label ${label.barcode}` });
+}
 
+// Several labels in one PDF, one per page (e.g. every case on a job), so they print in one go
+export function writeLabelsPdf(res, labels, { company = 'FaderUp', title = 'Box labels' } = {}) {
+  const bits = labels.map((l) => code128B(l.barcode)); // throws before anything is written if a barcode can't be printed
+  const doc = new PDFDocument({ size: [W, H], margin: 0, autoFirstPage: false, info: { Title: title, Author: company } });
+  doc.pipe(res);
+  labels.forEach((l, i) => {
+    doc.addPage({ size: [W, H], margin: 0 });
+    drawLabel(doc, { company, ...l }, bits[i]);
+  });
+  doc.end();
+}
+
+function drawLabel(doc, { company = 'FaderUp', barcode, name, client, event, date, box, weight, gross = false, contents = [] }, bits) {
   const M = 8;
   const left = M;
   const right = W - M;
@@ -216,6 +229,4 @@ export function writeLabelPdf(res, { company = 'FaderUp', barcode, name, client,
   if (clean(name)) {
     doc.font('Helvetica').fontSize(9).text(clean(name), left + 12, by + bh + 22, { width: right - left - 24, align: 'center', height: 11, ellipsis: true });
   }
-
-  doc.end();
 }

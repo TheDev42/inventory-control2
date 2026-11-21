@@ -1,4 +1,4 @@
-import { api, html, mount, $, debounce, cap, itemTitle, ends, plural, qs, fmtMoney, statusBadge } from '../util.js';
+import { api, html, mount, $, debounce, cap, itemTitle, ends, plural, qs, fmtMoney, fmtWeight, statusBadge } from '../util.js';
 import { app } from '../state.js';
 
 // Where the items of a group are right now (colours match the dashboard's "Stock by type")
@@ -48,10 +48,12 @@ export default async function overviewView({ el, isActive }) {
     const categories = allCategories(data.groups);
 
     // Replacement value of the whole line, and a note when some of its items have none recorded
+    // Weight of the whole line (every item of it added up), and a note when some of its items have none recorded
+    const weightCell = (g) => html`<td class="num nowrap">${g.weight_kg ? fmtWeight(g.weight_kg) : html`<span class="muted">—</span>`}${g.weight_missing && g.weight_kg ? html`<div class="cell-sub" title="Items with no weight recorded">${g.weight_missing} not weighed</div>` : ''}</td>`;
     const replCell = (g) => html`<td class="num nowrap">${g.replacement_cost || !g.replacement_missing ? fmtMoney(g.replacement_cost) : html`<span class="muted">—</span>`}${g.replacement_missing && g.replacement_cost ? html`<div class="cell-sub" title="Items with no replacement cost recorded">${g.replacement_missing} not recorded</div>` : ''}</td>`;
 
     // Where the items of one set are, as a small tree: the item, its pair partner, its accessories indented
-    const setDetail = (g) => html`<tr class="set-detail"><td colspan="6"><div class="set-instances">${g.sets.map((st, i) => html`<div class="set-instance">
+    const setDetail = (g) => html`<tr class="set-detail"><td colspan="7"><div class="set-instances">${g.sets.map((st, i) => html`<div class="set-instance">
       <div class="small-text muted">Set ${i + 1} · ${st.status === 'available' ? 'available' : `not available (${st.members.filter((m) => m.status !== 'in_stock').length} part${st.members.filter((m) => m.status !== 'in_stock').length === 1 ? '' : 's'} not in stock)`}</div>
       <ul class="set-list">${st.members.map((m) => html`<li style="--depth:${m.depth}">
         ${m.rel ? html`<span class="link-mark" title="${m.rel === 'pair' ? `Paired with ${m.of}` : `Accessory of ${m.of}`}">${m.rel === 'pair' ? '⇄' : '↳'}</span>` : ''}
@@ -70,7 +72,7 @@ export default async function overviewView({ el, isActive }) {
         <span class="track" role="img" aria-label="${PLACES.filter((p) => g[p.key]).map((p) => `${g[p.key]} ${p.label.toLowerCase()}`).join(', ')}">${PLACES.filter((p) => g[p.key] > 0)
           .map((p) => html`<span class="seg-fill" style="--c:var(${p.c});flex:${g[p.key]}" title="${g[p.key]} ${p.label.toLowerCase()}"></span>`)}</span></td>
       <td>${PLACES.slice(1).some((p) => g[p.key] > 0) ? html`<div class="elsewhere">${PLACES.slice(1).filter((p) => g[p.key] > 0).map((p) => html`<span class="chip-place"><span class="dot" style="--c:var(${p.c})"></span>${g[p.key]} ${p.label.toLowerCase()}</span>`)}</div>` : ''}</td>
-      ${replCell(g)}
+      ${weightCell(g)}${replCell(g)}
     </tr>${open.has(g.key) ? setDetail(g) : ''}`;
 
     const row = (g) => (g.is_set ? setRow(g) : html`<tr>
@@ -82,7 +84,7 @@ export default async function overviewView({ el, isActive }) {
         <span class="track" role="img" aria-label="${PLACES.filter((p) => g[p.key]).map((p) => `${g[p.key]} ${p.label.toLowerCase()}`).join(', ')}">${PLACES.filter((p) => g[p.key] > 0)
           .map((p) => html`<span class="seg-fill" style="--c:var(${p.c});flex:${g[p.key]}" title="${g[p.key]} ${p.label.toLowerCase()}"></span>`)}</span></td>
       <td>${PLACES.slice(1).some((p) => g[p.key] > 0) ? html`<div class="elsewhere">${PLACES.slice(1).filter((p) => g[p.key] > 0).map((p) => html`<span class="chip-place"><span class="dot" style="--c:var(${p.c})"></span>${g[p.key]} ${p.label.toLowerCase()}</span>`)}</div>` : ''}</td>
-      ${replCell(g)}
+      ${weightCell(g)}${replCell(g)}
     </tr>`);
 
     // grouped under a heading per category when sorted by name; a flat list otherwise
@@ -91,12 +93,16 @@ export default async function overviewView({ el, isActive }) {
         const rows = shown.filter((g) => inCategory(g, cat));
         if (!rows.length) return '';
         const sum = (k) => rows.reduce((s, g) => s + g[k], 0);
-        return html`<tr class="group-row"><td colspan="6">${cap(cat)} <span class="muted">· ${plural(sum('total'), 'item')} in ${plural(rows.length, 'kind')}, ${sum('available')} available</span></td></tr>${rows.map(row)}`;
+        // the whole category's weight: every item in it added up
+        const kg = sum('weight_kg');
+        const unweighed = sum('weight_missing');
+        return html`<tr class="group-row"><td colspan="7">${cap(cat)} <span class="muted">· ${plural(sum('total'), 'item')} in ${plural(rows.length, 'kind')}, ${sum('available')} available</span>
+          <span class="group-weight" title="${unweighed ? `${plural(unweighed, 'item')} in ${cap(cat)} ${unweighed === 1 ? 'has' : 'have'} no weight recorded, so the real total is higher` : `Total weight of everything in ${cap(cat)}`}">· ${kg ? fmtWeight(kg) : 'no weights'}${unweighed ? html` <span class="muted small-text">(${unweighed} not weighed)</span>` : ''}</span></td></tr>${rows.map(row)}`;
       })
       : shown.map(row);
 
     mount($('#ov-results', el), shown.length ? html`<div class="table-wrap cards overview-table"><table class="data">
-      <thead><tr><th>Item</th><th>Details</th><th class="num">Total</th><th class="num">Available</th><th>Not available</th><th class="num">Replacement value</th></tr></thead>
+      <thead><tr><th>Item</th><th>Details</th><th class="num">Total</th><th class="num">Available</th><th>Not available</th><th class="num">Weight</th><th class="num">Replacement value</th></tr></thead>
       <tbody>${body}</tbody></table></div>
       <p class="muted small-text" style="margin-top:10px">Items with identical details are counted together. Click a number to see those items in the inventory. Items linked together (pairs and children) are listed as one set, which is only available when every part of it is in stock; click a set to see what is in it.${data.sold ? ` ${plural(data.sold, 'sold item')} not counted.` : ''}</p>`
       : html`<div class="card"><div class="empty">${data.groups.length ? 'Nothing matches that.' : 'No items yet. Add some from the Inventory or Bulk add pages.'}</div></div>`);
@@ -123,9 +129,13 @@ export default async function overviewView({ el, isActive }) {
     data = d;
     const t = d.totals;
     mount($('#ov-kpis', el), html`
-      <div class="kpi"><div class="label">Kinds of item</div><div class="value">${t.kinds}</div></div>
-      <div class="kpi"><div class="label">${owner === 'personal' ? 'Items I own' : owner === 'company' ? 'Company items' : 'Items you own'}</div><div class="value">${t.items}</div>${t.sets ? html`<div class="note">${plural(t.sets, 'linked set')} counted as one each below</div>` : ''}</div>
-      <div class="kpi"><div class="label">Total cost</div><div class="value">${fmtMoney(t.total_cost)}</div><div class="note">Of items with a cost recorded</div></div>
+      <div class="kpi kpi-wide">
+        <div class="label">${owner === 'personal' ? 'Items I own' : owner === 'company' ? 'Company items' : 'Items you own'}</div>
+        <div class="value">${t.items} <span class="kpi-sub">in ${plural(t.kinds, 'kind')}</span></div>
+        <div class="kpi-split"><span><span class="muted">Total weight</span> <strong>${fmtWeight(t.total_weight || 0)}</strong></span>
+          <span class="${t.weight_missing ? 'kpi-warn' : 'muted'}">${t.weight_missing ? `${plural(t.weight_missing, 'item')} with no weight recorded` : 'Every item has a weight'}</span></div>
+        ${t.sets ? html`<div class="note">${plural(t.sets, 'linked set')} counted as one each below</div>` : ''}</div>
+      <div class="kpi"><div class="label">Total cost</div><div class="value">${fmtMoney(t.total_cost)}</div><div class="note">${t.cost_missing ? `${plural(t.cost_missing, 'item')} with no cost recorded` : 'Every item has a cost recorded'}</div></div>
       <div class="kpi"><div class="label">Total replacement cost</div><div class="value">${fmtMoney(t.total_replacement_cost)}</div><div class="note">${t.replacement_missing ? `${plural(t.replacement_missing, 'item')} with none recorded` : 'Every item has one recorded'}</div></div>
       <div class="kpi"><div class="label"><span class="dot" style="--c:var(--s1)"></span>Available</div><div class="value">${t.available}</div></div>
       <div class="kpi"><div class="label"><span class="dot" style="--c:var(--s2)"></span>On rental</div><div class="value">${t.on_rental}</div></div>

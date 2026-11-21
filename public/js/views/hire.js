@@ -37,6 +37,10 @@ export default async function hireView({ el, query, isActive }) {
   let reordering = false;
   let combining = false; // ticking items to show as one on the site
   let comboName = '';
+  let bundling = false; // ticking items (with how many of each) to hire as one multi-part item
+  let bundleName = '';
+  const parts = new Map(); // key -> how many of it make up one multi-part item, while bundling
+  const memberText = (m) => `${m.qty ? `${m.qty} × ` : ''}${m.label}`;
   const ticked = new Set(); // keys of the items ticked while combining
   const open = new Set(); // which tile editors are expanded
 
@@ -71,16 +75,21 @@ export default async function hireView({ el, query, isActive }) {
   const alsoNames = (row) => row.also.map((a) => `${cap(a.category)} ${a.type}`).join(', ');
   const tile = (scope, key, row) => {
     const expanded = open.has(`${scope}:${key}`);
-    const tickable = combining && scope === 'type' && !row.set; // a linked set is already one item: it cannot be combined
-    return html`<div class="hire-tile ${tickable && ticked.has(key) ? 'ticked' : ''}" data-scope="${scope}" data-key="${key}">
+    const tickable = combining && scope === 'type' && !row.set && !row.bundled; // a linked set or multi-part item is already one item: it cannot be combined
+    const partable = bundling && scope === 'type' && /^[a-f0-9]{16}$/.test(key); // only single kinds can be parts of a multi-part item
+    return html`<div class="hire-tile ${(tickable && ticked.has(key)) || (partable && parts.has(key)) ? 'ticked' : ''} ${row.hidden ? 'is-hidden' : ''}" data-scope="${scope}" data-key="${key}">
       ${tickable ? html`<label class="hire-tick"><input type="checkbox" data-tick="${key}" ${ticked.has(key) ? 'checked' : ''} aria-label="Combine ${row.label}"></label>` : ''}
+      ${partable ? html`<div class="hire-tick hire-part"><input type="checkbox" data-part="${key}" ${parts.has(key) ? 'checked' : ''} aria-label="Part of the multi-part item: ${row.label}">
+        ${parts.has(key) ? html`<input type="number" class="req-qty-sm" min="1" max="99" value="${parts.get(key)}" data-part-qty="${key}" aria-label="How many ${row.label} in one">` : ''}</div>` : ''}
       <div class="hire-thumb">${row.image
         ? html`<img src="/api/hire/img/${scope}/${key}?v=${encodeURIComponent(row.updated_at || '')}" alt="">`
         : PLACEHOLDER}</div>
       <div class="hire-body">
         <div class="hire-name">${row.label}${row.section ? html` <span class="chip">${row.section}</span>` : ''}</div>
         ${row.combined ? html`<div class="small-text"><span class="badge st-rental"><span class="ico" aria-hidden="true">⧉</span>Combined</span> <span class="muted">${row.members.map((m) => m.details || m.label).join(' · ')}</span></div>` : ''}
-        ${row.set ? html`<div class="small-text"><span class="badge st-rental"><span class="ico" aria-hidden="true">⇄</span>Linked set</span> <span class="muted">${row.members.map((m) => m.label).join(' + ')}</span></div>` : ''}
+        ${row.set ? html`<div class="small-text"><span class="badge st-rental"><span class="ico" aria-hidden="true">⇄</span>Linked set</span> <span class="muted">${row.members.map(memberText).join(' + ')}</span></div>` : ''}
+        ${row.bundled ? html`<div class="small-text"><span class="badge st-rental"><span class="ico" aria-hidden="true">▣</span>Multi-part</span> <span class="muted">${row.members.map(memberText).join(' + ')}</span></div>` : ''}
+        ${row.hidden ? html`<div class="small-text"><span class="badge st-dis"><span class="ico" aria-hidden="true">⊘</span>Not on the hire site</span></div>` : ''}
         ${row.also?.length ? html`<div class="muted small-text">${row.hide_secondary ? 'Not shown under' : 'Also shown under'} ${alsoNames(row)}</div>` : ''}
         <div class="muted small-text">${scope === 'subcategory'
           ? `${plural(row.kinds, 'kind')} · ${plural(row.total, 'item')}`
@@ -94,7 +103,17 @@ export default async function hireView({ el, query, isActive }) {
         <button class="btn ghost small" type="button" data-act="toggle">${expanded ? 'Close' : 'Edit'}</button>
       </div>
       ${expanded ? html`<div class="hire-edit">
-        ${row.combined ? html`<div class="field"><label>Name shown on the site</label>
+        ${scope === 'type' ? html`<div class="field"><span class="lbl">Hire site</span>
+          <label class="check"><input data-f="shown" type="checkbox" ${row.hidden ? '' : 'checked'}> Show this on the hire site</label>
+          <span class="hint">Untick to keep it off the site altogether (e.g. remote controls). It stays in your stock and can still go out on rentals you make yourself.${row.set ? '' : ' To leave out single barcodes instead, mark them not for hire in the inventory.'}</span></div>` : ''}
+        ${row.bundled ? html`<div class="field"><label>Name shown on the site</label>
+          <input data-f="label" type="text" maxlength="120" value="${row.label}" required>
+          <span class="hint">Customers hire this as ONE item made of everything below; it is only free when there are enough of every part.</span></div>
+        <div class="field"><span class="lbl">One of these is made of</span>
+          <ul class="hire-members">${row.members.map((m) => html`<li><span><input type="number" class="req-qty-sm" min="1" max="99" value="${m.qty}" data-bundle-qty="${m.key}" aria-label="How many ${m.label} in one"> × ${m.label}${m.details ? html` <span class="muted small-text">${m.details}</span>` : ''} <span class="muted small-text">· ${m.available} of ${m.total} free</span></span>
+            <button class="btn ghost small" type="button" data-remove-part="${m.key}" title="List this one on its own again">Take out</button></li>`)}</ul>
+          <span class="hint">Quantities save as you change them. To add another part, split this one up and make it again with <strong>Make multi-part item</strong>.</span></div>`
+        : row.combined ? html`<div class="field"><label>Name shown on the site</label>
           <input data-f="label" type="text" maxlength="120" value="${row.label}" required>
           <span class="hint">Customers book this as one item; any mix of the items below can be packed for it.</span></div>
         <div class="field"><span class="lbl">Made up of</span>
@@ -122,6 +141,7 @@ export default async function hireView({ el, query, isActive }) {
           <button class="btn small" type="button" data-act="save">Save</button>
           ${row.image ? html`<button class="btn ghost small danger" type="button" data-act="remove-image">Remove picture</button>` : ''}
           ${row.combined ? html`<button class="btn ghost small danger" type="button" data-act="split" title="List each of its items on its own again">Split up</button>` : ''}
+          ${row.bundled ? html`<button class="btn ghost small danger" type="button" data-act="split-bundle" title="List each of its parts on its own again">Split up</button>` : ''}
         </div>
       </div>` : ''}
     </div>`;
@@ -157,7 +177,7 @@ export default async function hireView({ el, query, isActive }) {
   </div>`;
 
   function renderTypeReorder(sub) {
-    const types = catalogue.types.filter((t) => t.subcategory === sub.slug && !t.group);
+    const types = catalogue.types.filter((t) => t.subcategory === sub.slug && !t.group && !t.bundle);
     const rows = [];
     let current = null;
     for (const t of types) {
@@ -197,23 +217,27 @@ export default async function hireView({ el, query, isActive }) {
     const term = q.toLowerCase();
     const matches = (r, extra = '') => !term || `${r.label} ${r.custom_label || ''} ${extra}`.toLowerCase().includes(term);
     const subs = catalogue.subcategories.filter((s) => matches(s));
-    const listed = catalogue.types.filter((t) => !t.group); // kinds inside a combined item are shown in it
+    const listed = catalogue.types.filter((t) => !t.group && !t.bundle); // kinds inside a combined or multi-part item are shown in it
     const types = listed.filter((t) => matches(t, `${t.details || ''} ${t.category} ${t.type} ${t.section || ''} ${(t.members || []).map((m) => m.label).join(' ')}`));
     const noPicture = listed.filter((t) => !t.image).length + catalogue.subcategories.filter((s) => !s.image).length;
     for (const k of [...ticked]) if (!listed.some((t) => t.key === k)) ticked.delete(k);
+    for (const k of [...parts.keys()]) if (!listed.some((t) => t.key === k)) parts.delete(k);
+    const hiddenCount = listed.filter((t) => t.hidden).length;
+    const pieces = [...parts.values()].reduce((a, b) => a + b, 0);
 
     mount($('#hire-body', el), html`
       ${renderLook()}
       <div class="kpis">
         <div class="kpi"><div class="label">Sub-categories</div><div class="value">${catalogue.subcategories.length}</div><div class="note">The tiles on the hire home page</div></div>
-        <div class="kpi"><div class="label">Items listed</div><div class="value">${listed.length}</div><div class="note">Grouped like the stock overview, plus any you have combined</div></div>
+        <div class="kpi"><div class="label">Items listed</div><div class="value">${listed.length - hiddenCount}</div><div class="note">Grouped like the stock overview, plus any you have combined${hiddenCount ? ` · ${hiddenCount} more hidden from the site` : ''}</div></div>
         <div class="kpi"><div class="label">Still need a picture</div><div class="value">${noPicture}</div></div>
       </div>
       ${catalogue.types.length ? '' : html`<div class="notice">There is no stock to show, so the hire site is empty. Add some items first.</div>`}
       <div class="toolbar">
         <div class="grow">${reordering ? '' : html`<input type="search" id="hire-q" value="${q}" placeholder="Find a category or item…" aria-label="Search the hire catalogue">`}</div>
-        ${reordering ? '' : html`<button class="btn ${combining ? '' : 'secondary'} small" type="button" id="combine-toggle" title="Show several items as one on the site, e.g. 0.5 m and 1 m leads as one lead">${combining ? 'Stop combining' : 'Combine items'}</button>`}
-        ${combining ? '' : html`<button class="btn ${reordering ? '' : 'secondary'} small" type="button" id="reorder-toggle">${reordering ? 'Done reordering' : 'Reorder'}</button>`}
+        ${reordering || bundling ? '' : html`<button class="btn ${combining ? '' : 'secondary'} small" type="button" id="combine-toggle" title="Show several items as one on the site, e.g. 0.5 m and 1 m leads as one lead">${combining ? 'Stop combining' : 'Combine items'}</button>`}
+        ${reordering || combining ? '' : html`<button class="btn ${bundling ? '' : 'secondary'} small" type="button" id="bundle-toggle" title="Hire several things that only work together as ONE item, e.g. 1 transmitter + 1 receiver + 4 belt packs">${bundling ? 'Stop' : 'Make multi-part item'}</button>`}
+        ${combining || bundling ? '' : html`<button class="btn ${reordering ? '' : 'secondary'} small" type="button" id="reorder-toggle">${reordering ? 'Done reordering' : 'Reorder'}</button>`}
       </div>
 
       ${reordering ? html`
@@ -235,11 +259,18 @@ export default async function hireView({ el, query, isActive }) {
           <button class="btn small" type="button" data-act="combine" ${ticked.size < 2 ? 'disabled' : ''}>Combine</button>
           <button class="btn ghost small" type="button" data-act="combine-clear">Clear ticks</button>
         </div>` : ''}
+        ${bundling ? html`<div class="bulk-bar combine-bar">
+          <span>${parts.size ? html`<strong>${plural(parts.size, 'kind')}</strong>, ${plural(pieces, 'piece')} in one` : 'Tick each part and set how many of it are in one, e.g. 1 transmitter, 1 receiver, 4 belt packs'}</span>
+          <input type="text" id="bundle-name" maxlength="120" value="${bundleName}" placeholder="Name on the site, e.g. Radio mic system" aria-label="Name of the multi-part item">
+          <button class="btn small" type="button" data-act="bundle" ${pieces < 2 ? 'disabled' : ''}>Make multi-part item</button>
+          <button class="btn ghost small" type="button" data-act="bundle-clear">Clear ticks</button>
+        </div>` : ''}
         <div class="hire-grid">${types.length ? types.map((t) => tile('type', t.key, t)) : html`<div class="empty">Nothing matches.</div>`}</div>`}`);
 
     $('#hire-q', el)?.addEventListener('input', debounce((e) => { q = e.target.value.trim(); renderPictures(); }, 200));
     $('#reorder-toggle', el)?.addEventListener('click', () => { reordering = !reordering; renderPictures(); });
     $('#combine-toggle', el)?.addEventListener('click', () => { combining = !combining; ticked.clear(); comboName = ''; renderPictures(); });
+    $('#bundle-toggle', el)?.addEventListener('click', () => { bundling = !bundling; parts.clear(); bundleName = ''; renderPictures(); });
     $('#logo-file', el)?.addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
@@ -258,6 +289,8 @@ export default async function hireView({ el, query, isActive }) {
     const body = { label: $('[data-f=label]', tileEl).value, about: $('[data-f=about]', tileEl).value };
     const also = $('[data-f=also]', tileEl);
     if (also) body.hideSecondary = !also.checked;
+    const shown = $('[data-f=shown]', tileEl);
+    if (shown) body.hidden = !shown.checked;
     const file = $('[data-f=file]', tileEl).files[0];
     if (file) body.image = await squareDataUrl(file);
     await api.put(`/api/hire/meta/${scope}/${key}`, body);
@@ -396,6 +429,16 @@ export default async function hireView({ el, query, isActive }) {
       } catch (err) { toast(err.message, 'error'); }
       return;
     }
+    const removePart = e.target.closest('button[data-remove-part]');
+    if (removePart) {
+      const bid = removePart.closest('.hire-tile').dataset.key.slice(2);
+      try {
+        catalogue = await api.del(`/api/hire/bundles/${bid}/parts/${removePart.dataset.removePart}`);
+        toast('Taken out: it is listed on its own again', 'ok');
+        renderPictures();
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
     const removeExtra = e.target.closest('button[data-remove-extra]');
     if (removeExtra) {
       // taken out of the page in place (no re-render), so anything typed in the editor but not saved yet is kept
@@ -428,6 +471,19 @@ export default async function hireView({ el, query, isActive }) {
         return;
       }
       if (act === 'combine-clear') { ticked.clear(); renderPictures(); return; }
+      if (act === 'bundle') {
+        const name = ($('#bundle-name', el)?.value || '').trim();
+        if (!name) { toast('Give the multi-part item a name first', 'info'); $('#bundle-name', el)?.focus(); return; }
+        btn.disabled = true;
+        catalogue = await api.post('/api/hire/bundles', { name, parts: [...parts].map(([key, qty]) => ({ key, qty })) });
+        toast(`“${name}” is now hired as one item`, 'ok');
+        parts.clear();
+        bundleName = '';
+        bundling = false;
+        renderPictures();
+        return;
+      }
+      if (act === 'bundle-clear') { parts.clear(); renderPictures(); return; }
       if (act === 'back') return await loadBookings();
       if (act === 'remove-logo') {
         await api.put('/api/hire/meta/site/logo', { image: null });
@@ -452,6 +508,12 @@ export default async function hireView({ el, query, isActive }) {
         open.delete(id);
         toast('Split up', 'ok');
         renderPictures();
+      } else if (act === 'split-bundle') {
+        if (!confirm('Split this multi-part item up? Each of its parts is listed on its own again. Its picture and wording are removed.')) return;
+        catalogue = await api.del(`/api/hire/bundles/${tileEl.dataset.key.slice(2)}`);
+        open.delete(id);
+        toast('Split up', 'ok');
+        renderPictures();
       } else if (act === 'remove-image') {
         await api.put(`/api/hire/meta/${tileEl.dataset.scope}/${tileEl.dataset.key}`, { image: null });
         toast('Picture removed', 'ok');
@@ -464,13 +526,31 @@ export default async function hireView({ el, query, isActive }) {
   });
 
   // Ticking items to combine, and keeping the typed name while the list re-renders
-  $('#hire-body', el).addEventListener('change', (e) => {
+  $('#hire-body', el).addEventListener('change', async (e) => {
+    // multi-part items: ticking a part, how many of it are in one, and changing an existing one's quantities
+    const part = e.target.closest('input[data-part]');
+    if (part) { if (part.checked) parts.set(part.dataset.part, 1); else parts.delete(part.dataset.part); renderPictures(); return; }
+    const qtyOf = (input) => Math.max(1, Math.min(99, Math.floor(Number(input.value)) || 1));
+    const partQty = e.target.closest('input[data-part-qty]');
+    if (partQty) { parts.set(partQty.dataset.partQty, qtyOf(partQty)); renderPictures(); return; }
+    const bundleQty = e.target.closest('input[data-bundle-qty]');
+    if (bundleQty) {
+      try {
+        catalogue = await api.put(`/api/hire/bundles/${bundleQty.closest('.hire-tile').dataset.key.slice(2)}/parts/${bundleQty.dataset.bundleQty}`, { qty: qtyOf(bundleQty) });
+        toast('Quantity saved', 'ok');
+        renderPictures();
+      } catch (err) { toast(err.message, 'error'); }
+      return;
+    }
     const tick = e.target.closest('input[data-tick]');
     if (!tick) return;
     if (tick.checked) ticked.add(tick.dataset.tick); else ticked.delete(tick.dataset.tick);
     renderPictures();
   });
-  $('#hire-body', el).addEventListener('input', (e) => { if (e.target.id === 'combo-name') comboName = e.target.value; });
+  $('#hire-body', el).addEventListener('input', (e) => {
+    if (e.target.id === 'combo-name') comboName = e.target.value;
+    if (e.target.id === 'bundle-name') bundleName = e.target.value;
+  });
 
   // Renaming a divider (no row movement) also needs saving
   $('#hire-body', el).addEventListener('change', (e) => {

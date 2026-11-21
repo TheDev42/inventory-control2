@@ -12,11 +12,23 @@ const FIELDS = [
 
 export default async function categoriesView({ el, isActive }) {
   let list = [];
+  let layouts = [];
+
+  // Built-in connector options, then every custom layout ("Layout: Lighting fixture")
+  const fieldOptions = (selected, short) => html`${FIELDS.map(([v, l]) => html`<option value="${v}" ${selected === v ? 'selected' : ''}>${short ? SHORT[v] : l}</option>`)}
+    ${layouts.length ? html`<optgroup label="Custom layouts">${layouts.map((l) => html`<option value="layout:${l.id}" ${selected === `layout:${l.id}` ? 'selected' : ''}>Layout: ${l.name}</option>`)}</optgroup>` : ''}`;
+  const fieldsLabel = (v) => SHORT[v] || `layout ${layouts.find((l) => `layout:${l.id}` === v)?.name || ''}`;
 
   mount(el, html`
     <div class="page-head">
       <div><h1>Categories</h1><div class="sub">The categories your stock is sorted into, and the sub-categories (types) inside each one. Whatever you add here shows up straight away in the item form, bulk add and the inventory filters.</div></div>
+      <div class="actions"><a class="btn secondary" href="#/categories/layouts/new" title="Design your own set of connector boxes for items that need more than a male and female end">+ New connector layout</a></div>
     </div>
+    <section class="card" style="margin-bottom:16px">
+      <div class="card-head"><h2>Connector layouts</h2>
+        <span class="muted small-text">Your own sets of connector boxes, for items that don't fit "male + female end" or "input + outputs" — e.g. a fixture with Mains in, Mains thru, DMX in and DMX out. Pick one in a sub-category's drop-down below and its items get those boxes on their form.</span></div>
+      <div id="layout-list"></div>
+    </section>
     <form id="cat-new" class="card" style="margin-bottom:16px" autocomplete="off">
       <h2>New category</h2>
       <div class="cat-add">
@@ -27,6 +39,11 @@ export default async function categoriesView({ el, isActive }) {
     <div id="cat-list"></div>`);
 
   const render = () => {
+    mount($('#layout-list', el), layouts.length ? html`<ul class="cat-types">${layouts.map((l) => html`<li>
+      <span class="grow"><strong>${l.name}</strong> <span class="muted small-text">${l.slots.map((s) => `${s.label}${s.multi ? ' (list)' : ''}`).join(' · ')}</span></span>
+      <span class="muted small-text">${l.used_by.length ? `used by ${l.used_by.map((u) => `${cap(u.category)} ${u.type}`).join(', ')}` : 'not used yet'}</span>
+      <a class="btn ghost small" href="#/categories/layouts/${l.id}">Edit</a>
+    </li>`)}</ul>` : html`<p class="muted small-text" style="margin:0">No custom layouts yet. <a href="#/categories/layouts/new">Make one</a>.</p>`);
     mount($('#cat-list', el), list.length ? html`<div class="cat-grid">${list.map((c) => html`
       <section class="card" data-category="${c.name}">
         <div class="card-head">
@@ -35,13 +52,13 @@ export default async function categoriesView({ el, isActive }) {
         </div>
         ${c.types.length ? html`<ul class="cat-types">${c.types.map((t) => html`<li>
           <span class="grow"><strong>${cap(t.type)}</strong></span>
-          <select class="cat-fields" data-fields-type="${t.type}" aria-label="Connectors for ${t.type}">${FIELDS.map(([v]) => html`<option value="${v}" ${t.fields === v ? 'selected' : ''}>${SHORT[v]}</option>`)}</select>
+          <select class="cat-fields" data-fields-type="${t.type}" aria-label="Connectors for ${t.type}">${fieldOptions(t.fields, true)}</select>
           <span class="muted small-text">${plural(t.items, 'item')}</span>
           <button class="btn ghost small" type="button" data-del-type="${t.type}" ${t.items ? 'disabled' : ''} title="${t.items ? 'Still has items in it' : 'Delete this sub-category'}" aria-label="Delete ${t.type}">✕</button>
         </li>`)}</ul>` : html`<p class="muted small-text">No sub-categories yet — add one below before putting items in this category.</p>`}
         <form class="cat-add" data-add-type autocomplete="off">
           <input type="text" name="name" maxlength="30" required placeholder="New sub-category, e.g. screen" aria-label="New sub-category in ${c.name}">
-          <select name="fields" aria-label="Connectors">${FIELDS.map(([v, l]) => html`<option value="${v}">${l}</option>`)}</select>
+          <select name="fields" aria-label="Connectors">${fieldOptions('none', false)}</select>
           <button class="btn secondary" type="submit">Add</button>
         </form>
         <div style="margin-top:12px"><button class="btn danger small" type="button" data-del-category ${c.items ? 'disabled' : ''} title="${c.items ? 'Still has items in it' : ''}">Delete category</button></div>
@@ -87,7 +104,7 @@ export default async function categoriesView({ el, isActive }) {
     if (!sel) return;
     const category = sel.closest('[data-category]').dataset.category;
     const type = sel.dataset.fieldsType;
-    const label = SHORT[sel.value];
+    const label = fieldsLabel(sel.value);
     if (!await apply(api.put(`/api/categories/${encodeURIComponent(category)}/types/${encodeURIComponent(type)}`, { fields: sel.value }),
       `${cap(type)} now has: ${label.toLowerCase()}`)) render();
   });
@@ -109,7 +126,7 @@ export default async function categoriesView({ el, isActive }) {
   });
 
   async function load() {
-    list = await api.get('/api/categories');
+    [list, layouts] = await Promise.all([api.get('/api/categories'), api.get('/api/layouts')]);
     if (isActive()) render();
   }
   await load();

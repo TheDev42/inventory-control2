@@ -238,11 +238,16 @@ export default async function rentalView({ el, args, isActive }) {
 
       ${active || cases.length ? html`<section class="card cases-panel">
         <div class="card-head"><h2>Cases</h2>
-          <span class="muted small-text">Organise the shipment: pack lines into cases below. Your permanent cases and temporary boxes can both be used. Adding a case brings everything stored in it onto the rental, and anything scanned into it later follows.${items.length ? ` ${noCase} of ${items.length} not in a case yet.` : ''}</span></div>
+          <span class="muted small-text">Organise the shipment: pack lines into cases below. Your permanent cases and temporary boxes can both be used. Adding a case brings everything stored in it onto the rental, and anything scanned into it later follows.${items.length ? ` ${noCase} of ${items.length} not in a case yet.` : ''}</span>
+          ${cases.length ? html`<a class="btn secondary small" data-pdf href="/api/rentals/${id}/labels.pdf" target="_blank" rel="noopener" title="Every case's 4 x 6 label in one PDF, one per page, ready to print in one go">Print all ${cases.length > 1 ? `${cases.length} ` : ''}case labels</a>` : ''}</div>
         ${cases.length ? html`<div class="case-list">${cases.map((c) => html`
           <div class="case-row ${caseFilter === String(c.container_id) ? 'on' : ''}">
             <div class="case-main"><a href="#/containers/${c.container_id}"><strong>${c.name}</strong></a> ${c.kind === 'temporary' ? tempBadge : ''} <span class="barcode small-text">${c.barcode}</span></div>
             <div class="case-meta">${plural(c.packed_count, 'item')} packed · ${c.closed_at ? 'box closed' : c.returned_at ? 'case back' : 'with this rental'}</div>
+            ${c.ended_contents ? html`<details class="case-ended">
+              <summary>In it when the job ended: ${plural(c.ended_contents.length, 'item')}</summary>
+              ${c.ended_contents.length ? html`<ul class="case-history-items">${c.ended_contents.map((it) => html`<li><a class="barcode" href="#/items/${it.id}">${it.barcode}</a> ${it.description}</li>`)}</ul>` : html`<div class="muted small-text">It was empty.</div>`}
+            </details>` : ''}
             <div class="actions">
               <button class="btn ghost small" type="button" data-case-filter="${c.container_id}">${caseFilter === String(c.container_id) ? 'Show all' : 'Show items'}</button>
               ${active && !c.closed_at ? html`<a class="btn ghost small" href="/api/containers/${c.container_id}/label.pdf" target="_blank" rel="noopener" title="Print this case's 4 x 6 label (contents, client, event and box number filled in from this rental)">Label</a>
@@ -406,12 +411,12 @@ export default async function rentalView({ el, args, isActive }) {
     } else if (act === 'end') {
       const d = await api.get(`/api/rentals/${id}`);
       const boxes = d.cases.filter((c) => c.kind === 'temporary' && !c.closed_at).length;
-      if (!confirm(`Mark this rental as ended? Nothing more can be scanned onto it — items can only be returned.${boxes ? ` ${plural(boxes, 'temporary box', 'temporary boxes')} on it will be closed; what is in ${boxes === 1 ? 'it' : 'them'} still has to be scanned back.` : ''} Nothing is marked lost, and the rental stays open until you complete it.`)) return;
+      if (!confirm(`Mark this rental as ended? Nothing more can be scanned onto it — items can only be returned.${d.cases.length ? ` Every case on it is emptied (what was in each one is kept on this page), so its kit can be scanned back in and repacked.` : ''}${boxes ? ` ${plural(boxes, 'temporary box', 'temporary boxes')} on it will be closed; what is in ${boxes === 1 ? 'it' : 'them'} still has to be scanned back.` : ''} Nothing is marked lost, and the rental stays open until you complete it.`)) return;
       try {
         const res = await api.post(`/api/rentals/${id}/end`);
         if (scanState.mode === 'out' && scanState.rentalId === id) setMode('return', { rentalId: null });
         picking = false; addingRequirement = false;
-        toast(`Rental marked as ended${res.closed_boxes ? `. ${plural(res.closed_boxes, 'temporary box', 'temporary boxes')} closed` : ''}`, 'ok', 5000);
+        toast(`Rental marked as ended${res.emptied ? `. ${plural(res.emptied, 'item')} taken out of ${plural(d.cases.length, 'case')}` : ''}${res.closed_boxes ? `. ${plural(res.closed_boxes, 'temporary box', 'temporary boxes')} closed` : ''}`, 'ok', 5000);
         notifyChanged();
       } catch (err) { toast(err.message, 'error', 5000); }
     } else if (act === 'resume') run(() => api.post(`/api/rentals/${id}/resume`), 'Rental no longer marked as ended');

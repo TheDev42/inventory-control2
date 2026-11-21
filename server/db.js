@@ -205,6 +205,9 @@ ensureColumn('rental_requirements', 'member_keys', 'TEXT'); // JSON list of kind
 ensureColumn('items', 'power_w', 'REAL'); // what one of it draws when running, in watts — added up into a rental's power total
 ensureColumn('rental_requirements', 'set_keys', 'TEXT'); // JSON { kind key: count }: a linked set booked from the hire site, filled by complete sets
 ensureColumn('items', 'replacement_cost', 'REAL'); // what it would cost to replace, in GBP — printed on the hire sheets
+ensureColumn('items', 'unrentable', 'INTEGER NOT NULL DEFAULT 0'); // 1 = this barcode is never offered on the public hire site
+ensureColumn('items', 'layout_values', 'TEXT'); // JSON [{ slot, label, connector, qty }]: the connectors of a sub-category with a custom connector layout
+ensureColumn('rental_cases', 'ended_contents', 'TEXT'); // JSON snapshot of what was in the case when its rental was marked as ended
 
 // A short-lived version wrote job numbers as JOB0001; put any of those back to JOB-0001
 db.exec(`UPDATE rentals SET job_number = 'JOB-' || SUBSTR(job_number, 4) WHERE job_number GLOB 'JOB[0-9]*'`);

@@ -1,8 +1,8 @@
 import {
   all, get, run, tx, today, addDays, addMonths, nowIso, logEvent, HttpError,
 } from './db.js';
-import { STATUS_LABEL, BARCODE_DIGITS, cap, normalizeBarcode, parseOutputs, formatOutputs, parseOwner, kindKey } from './catalog.js';
-import { getCatalog, fieldsFor } from './categories.js';
+import { STATUS_LABEL, BARCODE_DIGITS, cap, normalizeBarcode, parseOutputs, formatOutputs, parseOwner, kindKey, parseLayoutValues, formatLayout } from './catalog.js';
+import { getCatalog, fieldsFor, layoutIdOf, getLayout } from './categories.js';
 
 /* ---------- SQL fragments ---------- */
 
@@ -46,6 +46,7 @@ export function describeItem(item) {
     const outs = formatOutputs(item.outputs);
     parts.push([item.input_connector && `${item.input_connector} in`, outs && `${outs} out`].filter(Boolean).join(' → '));
   }
+  if (item.layout_values) parts.push(formatLayout(item.layout_values, ', '));
   return parts.join(' · ');
 }
 
@@ -59,6 +60,8 @@ const SORTS = {
   male: { expr: 'i.male_connector', text: true },
   female: { expr: 'i.female_connector', text: true },
   length: { expr: 'i.length_m', text: false },
+  weight: { expr: 'i.weight_kg', text: false },
+  weight: { expr: 'i.weight_kg', text: false },
   status: { expr: 'i.status', text: true },
   owner: { expr: 'i.owner', text: true },
   rental: { expr: 'r.name', text: true },
@@ -149,7 +152,7 @@ export function listItems(query = {}) {
       const like = `%${escapeLike(term)}%`;
       const wordLike = ` ${escapeLike(term)} `;
       const cols = [
-        'i.barcode', 'i.category', 'i.type', "IFNULL(i.category2, '')", "IFNULL(i.type2, '')", 'i.name', 'i.male_connector', 'i.female_connector', 'i.input_connector', 'i.outputs',
+        'i.barcode', 'i.category', 'i.type', "IFNULL(i.category2, '')", "IFNULL(i.type2, '')", 'i.name', 'i.male_connector', 'i.female_connector', 'i.input_connector', 'i.outputs', "IFNULL(i.layout_values, '')",
         'i.location', "(CASE i.owner WHEN 'personal' THEN 'personal mine me' ELSE 'company' END)",
         "replace(i.status, '_', ' ')", 'r.name', 'c.name', 'c.barcode', 'c.location', 'CAST(i.length_m AS TEXT)',
         'i.last_pat_date', 'i.next_pat_due', `replace(${pat}, '_', ' ')`,
@@ -251,6 +254,32 @@ export function cleanOutputs(value) {
   return [...merged.values()].map((o) => ({ connector: o.connector, qty: Math.min(o.qty, 99) }));
 }
 
+// A custom connector layout's values: [{ slot, connector, qty }] (or its JSON), checked against the layout's slots.
+// A one-connector slot keeps the first connector given; a list slot merges repeats like distro outputs. The slot's
+// label is stored with each value, so the item still reads properly if the layout is renamed or changed later.
+export function cleanLayoutValues(value, layout) {
+  if (!layout) return null;
+  const given = parseLayoutValues(value);
+  const out = [];
+  for (const slot of layout.slots) {
+    const mine = given.filter((e) => e.slot === slot.id);
+    const merged = new Map();
+    for (const e of mine) {
+      const connector = str(e.connector);
+      if (!connector) continue;
+      if (connector.length > 60) throw new HttpError(400, `Connector "${connector.slice(0, 20)}…" is too long`);
+      const qty = slot.multi ? (e.qty === undefined || e.qty === '' ? 1 : Number(e.qty)) : 1;
+      if (!Number.isInteger(qty) || qty < 1 || qty > 99) throw new HttpError(400, `Invalid quantity "${e.qty}" for ${slot.label} (use 1–99)`);
+      const k = connector.toLowerCase();
+      if (merged.has(k)) merged.get(k).qty = Math.min(99, merged.get(k).qty + qty);
+      else merged.set(k, { slot: slot.id, label: slot.label, connector, qty });
+      if (!slot.multi) break;
+    }
+    out.push(...merged.values());
+  }
+  return out.length ? JSON.stringify(out) : null;
+}
+
 export function cleanItem(d) {
   const barcode = str(normalizeBarcode(d.barcode));
   if (!barcode) throw new HttpError(400, 'Barcode is required');
@@ -273,6 +302,8 @@ export function cleanItem(d) {
   }
   const hasConnectors = fields === 'ends';
   const isDistro = fields === 'outputs';
+  const layoutId = layoutIdOf(fields);
+  const layoutValues = layoutId ? cleanLayoutValues(d.layout_values, getLayout(layoutId)) : null;
   const owner = parseOwner(d.owner);
   if (!owner) throw new HttpError(400, `Invalid owner "${d.owner}" (use company or me)`);
   const outputs = isDistro ? cleanOutputs(d.outputs) : [];
@@ -305,6 +336,7 @@ export function cleanItem(d) {
     owner,
     input_connector: isDistro ? str(d.input_connector) : null,
     outputs: outputs.length ? JSON.stringify(outputs) : null,
+    layout_values: layoutValues,
     length_m: length === null ? null : Number(length),
     pat_required: patRequired,
     pat_interval_months: interval > 0 ? interval : 12,
@@ -322,10 +354,10 @@ export function cleanItem(d) {
 function insertItem(c) {
   const ts = nowIso();
   const res = run(
-    `INSERT INTO items (barcode, category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, length_m,
+    `INSERT INTO items (barcode, category, type, category2, type2, name, male_connector, female_connector, input_connector, outputs, layout_values, length_m,
        pat_required, pat_interval_months, container_id, owner, location, cost, weight_kg, power_w, replacement_cost, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    c.barcode, c.category, c.type, c.category2, c.type2, c.name, c.male_connector, c.female_connector, c.input_connector, c.outputs, c.length_m,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    c.barcode, c.category, c.type, c.category2, c.type2, c.name, c.male_connector, c.female_connector, c.input_connector, c.outputs, c.layout_values, c.length_m,
     c.pat_required, c.pat_interval_months, c.container_id, c.owner, c.location, c.cost, c.weight_kg, c.power_w, c.replacement_cost, ts, ts
   );
   return getItem(Number(res.lastInsertRowid));
@@ -379,9 +411,9 @@ export function updateItem(id, data) {
   if (clash) throw new HttpError(409, `Barcode ${c.barcode} is already used by a ${clash}`);
   if (existing.status === 'sold' && c.container_id) throw new HttpError(409, 'Sold items cannot be stored in a container');
   run(
-    `UPDATE items SET barcode=?, category=?, type=?, category2=?, type2=?, name=?, male_connector=?, female_connector=?, input_connector=?, outputs=?, length_m=?,
+    `UPDATE items SET barcode=?, category=?, type=?, category2=?, type2=?, name=?, male_connector=?, female_connector=?, input_connector=?, outputs=?, layout_values=?, length_m=?,
        pat_required=?, pat_interval_months=?, container_id=?, owner=?, location=?, cost=?, weight_kg=?, power_w=?, replacement_cost=?, updated_at=? WHERE id=?`,
-    c.barcode, c.category, c.type, c.category2, c.type2, c.name, c.male_connector, c.female_connector, c.input_connector, c.outputs, c.length_m,
+    c.barcode, c.category, c.type, c.category2, c.type2, c.name, c.male_connector, c.female_connector, c.input_connector, c.outputs, c.layout_values, c.length_m,
     c.pat_required, c.pat_interval_months, c.container_id, c.owner, c.location, c.cost, c.weight_kg, c.power_w, c.replacement_cost, nowIso(), id
   );
   const item = getItem(id);
@@ -494,6 +526,25 @@ export function setPower(itemIds, powerValue) {
     if (updated) logEvent({ action: 'power', detail: `Power consumption of ${updated} item(s) set to ${power} W` });
   });
   return { updated, matched: ids.length, power };
+}
+
+// Marks barcodes as not for hire (unrentable = true) or for hire again. A barcode that is not for hire is never
+// counted on the public hire site, so 5 items with one not for hire show as 4 there. Rentals are not affected.
+export function setUnrentable(itemIds, value) {
+  if (!Array.isArray(itemIds) || !itemIds.length) throw new HttpError(400, 'No items selected');
+  if (itemIds.length > 5000) throw new HttpError(400, 'Too many items at once (max 5000)');
+  const flag = value ? 1 : 0;
+  const ids = [...new Set(itemIds.map(Number).filter(Number.isInteger))];
+  let updated = 0;
+  tx(() => {
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      updated += run(`UPDATE items SET unrentable = ?, updated_at = ? WHERE unrentable != ? AND id IN (${chunk.map(() => '?').join(',')})`,
+        flag, nowIso(), flag, ...chunk).changes;
+    }
+    if (updated) logEvent({ action: 'hire_listing', detail: `${updated} item(s) ${flag ? 'taken off' : 'put back on'} the hire site` });
+  });
+  return { updated, matched: ids.length, unrentable: !!flag };
 }
 
 export function deleteItem(id) {

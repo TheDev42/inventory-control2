@@ -259,3 +259,11 @@ a.tile { transition: transform .14s ease, box-shadow .14s ease, border-color .14
   .top-search { order: 3; flex: 1 1 100%; max-width: none; }
   .kit-section-head { top: 0; }
 }
+
+/* A multi-part item (a linked set, or several kinds hired as one): what one booking of it includes */
+.multipart { border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: var(--radius); background: var(--accent-soft); padding: 14px 16px; margin: 0 0 20px; }
+.multipart-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.multipart-badge { display: inline-block; background: var(--accent); color: var(--accent-ink); font-weight: 650; font-size: .78rem; letter-spacing: .02em; text-transform: uppercase; padding: 3px 9px; border-radius: 999px; }
+.multipart-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.multipart-list li { display: flex; gap: 8px; align-items: baseline; font-size: .95rem; }
+.multipart-qty { font-weight: 700; min-width: 2.6em; text-align: right; font-variant-numeric: tabular-nums; }

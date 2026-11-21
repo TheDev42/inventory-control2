@@ -4,7 +4,7 @@
    - Linked sets: items joined by pair / child links (item_links) belong together, so the Stock overview lists the
      whole set as one line with one "available" count instead of counting each part on its own. */
 import { all, get, run, tx, nowIso, logEvent, HttpError } from './db.js';
-import { cap, formatOutputs, kindKey, normalizeBarcode, parseOwner } from './catalog.js';
+import { cap, formatOutputs, formatLayout, kindKey, normalizeBarcode, parseOwner } from './catalog.js';
 import { itemSelect, getItem, getItemByBarcode } from './items.js';
 
 const cmpStr = (a, b) => String(a ?? '').localeCompare(String(b ?? ''), 'en', { numeric: true, sensitivity: 'base' });
@@ -18,6 +18,7 @@ function detailLine(g) {
   } else if (g.male_connector || g.female_connector) {
     parts.push([g.male_connector, g.female_connector].filter(Boolean).join(' to '));
   }
+  if (g.layout_values) parts.push(formatLayout(g.layout_values, ', '));
   if (g.length_m != null) parts.push(`${g.length_m} m`);
   return parts.join(' / ') || null;
 }
@@ -169,7 +170,7 @@ function describeSet(order, index) {
   const members = order.map(({ it, depth, rel, of }) => ({
     id: it.id, barcode: it.barcode, label: itemLabel(it), category: it.category, type: it.type, name: it.name,
     status: it.status, rental_id: it.rental_id, rental_name: it.rental_name, owner: it.owner,
-    product_key: kindKey(it), depth, rel, of, replacement_cost: it.replacement_cost,
+    product_key: kindKey(it), depth, rel, of, replacement_cost: it.replacement_cost, weight_kg: it.weight_kg,
   }));
   const ids = members.map((m) => m.id);
   const kindChildren = ids.length
@@ -218,7 +219,7 @@ export function overviewSets(ownerFilter) {
         key: `set-${kindKey({ category: 'set', type: signature })}`, is_set: true,
         category: set.root.category, type: set.root.type, name: setLabel(set), parts: set.members.length,
         total: 0, available: 0, on_rental: 0, repair: 0, lost: 0, disassembled: 0, personal: 0,
-        replacement_cost: 0, replacement_missing: 0, also: [], sets: [],
+        replacement_cost: 0, replacement_missing: 0, weight_kg: 0, weight_missing: 0, also: [], sets: [],
       };
       lines.set(signature, line);
     }
@@ -226,7 +227,10 @@ export function overviewSets(ownerFilter) {
     if (set.status === 'available') line.available++;
     else if (line[set.status] !== undefined) line[set.status]++;
     if (set.members.every((m) => m.owner === 'personal')) line.personal++;
-    for (const m of set.members) { if (m.replacement_cost == null) line.replacement_missing++; else line.replacement_cost += m.replacement_cost; }
+    for (const m of set.members) {
+      if (m.replacement_cost == null) line.replacement_missing++; else line.replacement_cost += m.replacement_cost;
+      if (m.weight_kg == null) line.weight_missing++; else line.weight_kg += m.weight_kg;
+    }
     line.sets.push(set);
   }
   return { lines: [...lines.values()], memberIds };
@@ -240,8 +244,10 @@ export const setKeyOf = (signature) => `s-${kindKey({ category: 'set', type: sig
 // Every kind of linked set, for the hire catalogue. Identical sets (the same kinds of item) share one listing; a set
 // is free only when none of its items is busy (`busyIds`: items that cannot go out for the dates asked about).
 // `set_keys` is how many of each kind one set is made of, so a booking can tell when a whole set has been packed.
-export function hireSets(busyIds) {
-  const items = all(`${itemSelect()} WHERE i.status != 'sold'`);
+// `excluded(item)`: items that are not offered on the hire site at all (a barcode marked not for hire, or a kind
+// hidden from the site). They are left out before the sets are worked out, so a set is hired without them.
+export function hireSets(busyIds, excluded = () => false) {
+  const items = all(`${itemSelect()} WHERE i.status != 'sold'`).filter((it) => !excluded(it));
   const index = kindIndex();
   const memberIds = new Set();
   const lines = new Map();
@@ -262,7 +268,7 @@ export function hireSets(busyIds) {
       line = {
         key: setKeyOf(signature), category: set.root.category, type: set.root.type, name: setLabel(set),
         set_keys: setKeys, parts: set.members.length, total: 0, available: 0,
-        members: [...kinds.values()].map((k) => ({ key: k.key, label: k.count > 1 ? `${k.count} × ${k.name}` : k.name, details: k.details })),
+        members: [...kinds.values()].map((k) => ({ key: k.key, label: k.name, qty: k.count, details: k.details })),
       };
       lines.set(signature, line);
     }

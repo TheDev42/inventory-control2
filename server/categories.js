@@ -21,7 +21,95 @@ CREATE TABLE IF NOT EXISTS catalog_types (
 );
 `);
 
+// Custom connector layouts: a named list of connector boxes ("slots") that a sub-category's items get on their form
+// instead of the built-in male/female or input/outputs boxes — e.g. a lighting fixture with "Mains in", "Mains thru",
+// "DMX in" and "DMX out". A slot is either one connector, or a list of connectors with quantities (like distro outputs).
+db.exec(`
+CREATE TABLE IF NOT EXISTS connector_layouts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  slots TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+`);
+
 export const FIELD_KINDS = ['none', 'ends', 'outputs'];
+const LAYOUT_FIELD = /^layout:(\d{1,9})$/;
+export const layoutIdOf = (fields) => { const m = LAYOUT_FIELD.exec(String(fields ?? '')); return m ? Number(m[1]) : null; };
+
+const readLayout = (row) => {
+  if (!row) return null;
+  let slots = [];
+  try { slots = JSON.parse(row.slots); } catch { /* unreadable: no slots */ }
+  return { id: row.id, name: row.name, slots: Array.isArray(slots) ? slots : [] };
+};
+export const getLayout = (id) => readLayout(get('SELECT * FROM connector_layouts WHERE id = ?', id));
+
+// Every layout, with the sub-categories that use it
+export function listLayouts() {
+  const uses = all(`SELECT category, type, fields FROM catalog_types WHERE fields LIKE 'layout:%'`);
+  return all('SELECT * FROM connector_layouts ORDER BY name COLLATE NOCASE').map((r) => {
+    const l = readLayout(r);
+    return { ...l, used_by: uses.filter((u) => layoutIdOf(u.fields) === l.id).map((u) => ({ category: u.category, type: u.type })) };
+  });
+}
+// { 3: { id, name, slots }, … } — sent to the browser with the rest of the meta, so the item form can draw the boxes
+export const layoutsMap = () => Object.fromEntries(listLayouts().map((l) => [l.id, { id: l.id, name: l.name, slots: l.slots }]));
+
+// Slots arrive as [{ id?, label, multi }]. Ids are kept (they tie stored values to a slot), new slots get the next free one.
+function cleanLayout(d, existing = null) {
+  const name = String(d.name ?? '').trim().replace(/\s+/g, ' ');
+  if (!name) throw new HttpError(400, 'Give the layout a name');
+  if (name.length > 40) throw new HttpError(400, 'Layout name is too long (max 40 characters)');
+  if (!Array.isArray(d.slots) || !d.slots.length) throw new HttpError(400, 'Add at least one connector to the layout');
+  if (d.slots.length > 20) throw new HttpError(400, 'Too many connectors in one layout (max 20)');
+  const known = new Set((existing?.slots || []).map((s) => s.id));
+  let next = Math.max(0, ...[...known].map((s) => Number(String(s).slice(1)) || 0)) + 1;
+  const used = new Set();
+  const slots = d.slots.map((s, i) => {
+    const label = String(s?.label ?? '').trim().replace(/\s+/g, ' ');
+    if (!label) throw new HttpError(400, `Connector ${i + 1} needs a name`);
+    if (label.length > 40) throw new HttpError(400, `"${label.slice(0, 20)}…" is too long (max 40 characters)`);
+    let id = /^s\d{1,6}$/.test(String(s?.id ?? '')) && !used.has(s.id) ? s.id : null;
+    if (!id) { while (known.has(`s${next}`) || used.has(`s${next}`)) next++; id = `s${next++}`; }
+    used.add(id);
+    return { id, label, multi: !!s?.multi };
+  });
+  return { name, slots };
+}
+
+export function createLayout(d) {
+  const l = cleanLayout(d || {});
+  if (get('SELECT 1 AS x FROM connector_layouts WHERE name = ?', l.name)) throw new HttpError(409, `There is already a layout called ${l.name}`);
+  const res = run('INSERT INTO connector_layouts (name, slots, created_at) VALUES (?, ?, ?)', l.name, JSON.stringify(l.slots), new Date().toISOString());
+  return getLayout(Number(res.lastInsertRowid));
+}
+
+export function updateLayout(id, d) {
+  const existing = getLayout(id);
+  if (!existing) throw new HttpError(404, 'Layout not found');
+  const l = cleanLayout(d || {}, existing);
+  if (get('SELECT 1 AS x FROM connector_layouts WHERE name = ? AND id != ?', l.name, id)) throw new HttpError(409, `There is already a layout called ${l.name}`);
+  run('UPDATE connector_layouts SET name = ?, slots = ? WHERE id = ?', l.name, JSON.stringify(l.slots), id);
+  return getLayout(id);
+}
+
+export function deleteLayout(id) {
+  if (!getLayout(id)) throw new HttpError(404, 'Layout not found');
+  const used = get('SELECT COUNT(*) AS n FROM catalog_types WHERE fields = ?', `layout:${id}`).n;
+  if (used) throw new HttpError(409, `${used} sub-categor${used === 1 ? 'y uses' : 'ies use'} this layout — switch ${used === 1 ? 'it' : 'them'} to another one first`);
+  run('DELETE FROM connector_layouts WHERE id = ?', id);
+  return listLayouts();
+}
+
+// 'none' | 'ends' | 'outputs' | 'layout:<id>' (only for a layout that exists)
+function cleanFields(v) {
+  const s = String(v ?? '');
+  if (FIELD_KINDS.includes(s)) return s;
+  const lid = layoutIdOf(s);
+  if (lid && getLayout(lid)) return `layout:${lid}`;
+  throw new HttpError(400, `Invalid connector option "${v}"`);
+}
 // Lighting fixtures, effects and controllers have a mains/DMX plug in and out, so they get a male + female end too
 const LIGHTING_ENDS = /^(lights?|fixtures?|effects?|fx|controllers?|controls?|consoles?)$/;
 const defaultFields = (type, category) => (CONNECTOR_TYPES.has(type) || (category === 'LIGHTING' && LIGHTING_ENDS.test(type))
@@ -110,8 +198,7 @@ export function addType(categoryRaw, d) {
   const category = String(categoryRaw ?? '').trim().toUpperCase();
   mustExist(category);
   const type = typeName(d.name);
-  const fields = d.fields === undefined || d.fields === '' ? defaultFields(type, category) : String(d.fields);
-  if (!FIELD_KINDS.includes(fields)) throw new HttpError(400, `Invalid connector option "${d.fields}"`);
+  const fields = d.fields === undefined || d.fields === '' ? defaultFields(type, category) : cleanFields(d.fields);
   if (fieldsFor(category, type)) throw new HttpError(409, `${category} already has a sub-category called ${type}`);
   run('INSERT INTO catalog_types (category, type, fields) VALUES (?, ?, ?)', category, type, fields);
   return listCategories();
@@ -123,8 +210,7 @@ export function setTypeFields(categoryRaw, typeRaw, fieldsRaw) {
   const category = String(categoryRaw ?? '').trim().toUpperCase();
   const type = String(typeRaw ?? '').trim().toLowerCase();
   if (!fieldsFor(category, type)) throw new HttpError(404, 'Sub-category not found');
-  const fields = String(fieldsRaw ?? '');
-  if (!FIELD_KINDS.includes(fields)) throw new HttpError(400, `Invalid connector option "${fieldsRaw}"`);
+  const fields = cleanFields(fieldsRaw);
   run('UPDATE catalog_types SET fields = ? WHERE category = ? AND type = ?', fields, category, type);
   return listCategories();
 }
