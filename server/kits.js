@@ -265,10 +265,18 @@ export function hireSets(busyIds, excluded = () => false) {
         if (k) k.count++;
         else kinds.set(m.product_key, { key: m.product_key, name: m.label, details: index.get(m.product_key)?.details ?? null, count: 1 });
       }
+      // child categories on its items (e.g. "any 1 charger"): they go out with the set, so the site says so
+      const children = new Map();
+      for (const c of set.kind_children) {
+        const k = children.get(c.kind_key);
+        if (k) k.qty += c.qty;
+        else children.set(c.kind_key, { key: c.kind_key, label: c.label, details: c.details ?? null, qty: c.qty });
+      }
       line = {
         key: setKeyOf(signature), category: set.root.category, type: set.root.type, name: setLabel(set),
         set_keys: setKeys, parts: set.members.length, total: 0, available: 0,
         members: [...kinds.values()].map((k) => ({ key: k.key, label: k.name, qty: k.count, details: k.details })),
+        children: [...children.values()],
       };
       lines.set(signature, line);
     }

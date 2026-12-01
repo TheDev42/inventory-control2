@@ -256,6 +256,19 @@ function groupTypes(startDate, endDate) {
       if (v) { g.spellings[f] ??= new Map(); g.spellings[f].set(v, (g.spellings[f].get(v) || 0) + 1); }
     }
   }
+  // Child categories ("any 1 charger") on a kind's items go out with each one, so the site lists them as included.
+  // Items of a kind can disagree (one charger missed off a barcode): the most any of them needs is what is shown.
+  const childrenOf = new Map(); // kind key -> Map<child kind key, { key, label, details, qty }>
+  for (const l of all('SELECT parent_id, kind_key, qty, label, details FROM item_kind_links ORDER BY id')) {
+    const parent = keyOf.get(l.parent_id);
+    if (!parent || sets.memberIds.has(l.parent_id) || l.kind_key === parent) continue; // a set says its own children
+    let m = childrenOf.get(parent);
+    if (!m) childrenOf.set(parent, (m = new Map()));
+    const c = m.get(l.kind_key);
+    if (c) c.qty = Math.max(c.qty, l.qty);
+    else m.set(l.kind_key, { key: l.kind_key, label: l.label, details: l.details ?? null, qty: l.qty });
+  }
+  for (const g of groups.values()) g.children = [...(childrenOf.get(g.key)?.values() || [])];
   const reservedKinds = dated ? reservedByKind(startDate, endDate) : null;
   if (reservedKinds) for (const g of groups.values()) g.available = Math.max(0, g.available - (reservedKinds.get(g.key) || 0));
   const commonest = (m) => (m ? [...m.entries()].sort((a, b) => b[1] - a[1])[0][0] : null);
@@ -286,6 +299,14 @@ function groupTypes(startDate, endDate) {
   list.push(...bundleItems(shown, metaByKey, reservedKinds || new Map(), extras));
   list.push(...combinedItems(shown.filter((k) => !k.bundle), metaByKey, reservedKinds || new Map(), extras));
   list.push(...setItems(sets.lines, metaByKey, reservedKinds || new Map(), extras));
+  // what comes with each item: named as the site names that kind, and leaving out kinds hidden from the site
+  const byKey = new Map(list.map((t) => [t.key, t]));
+  for (const t of list) {
+    t.children = (t.children || []).filter((c) => !hiddenKeys.has(c.key)).map((c) => {
+      const k = byKey.get(c.key);
+      return k ? { ...c, label: k.label, details: k.details } : c;
+    });
+  }
   for (const t of list) t.hidden = !!metaByKey.get(t.key)?.hidden;
   list.sort(bySortOrder((a, b) => cmpStr(a.label, b.label) || (a.length_m ?? 0) - (b.length_m ?? 0)));
   return list;
@@ -353,7 +374,7 @@ function setItems(lines, metaByKey, reserved, extras) {
       total: s.total, available: Math.max(0, s.available - (reserved.get(s.key) || 0)),
       label: (meta?.label || s.name).trim(), about: meta?.about || null, section: meta?.section || null,
       sort_order: meta?.sort_order ?? null, hide_secondary: !!meta?.hide_secondary, image: !!meta?.has_image, extra_images: extras.get(s.key) || [],
-      details: `Set of ${s.parts} items`, members: s.members, set_keys: s.set_keys,
+      details: `Set of ${s.parts} items`, members: s.members, set_keys: s.set_keys, children: s.children || [],
     };
   });
 }
@@ -380,6 +401,13 @@ function bundleItems(kinds, metaByKey, reserved, extras) {
     const meta = metaByKey.get(key);
     const sets = (f) => Math.min(...b.parts.map((p) => Math.floor(p.kind[f] / p.qty)));
     const pieces = b.parts.reduce((n, p) => n + p.qty, 0);
+    // each part's child categories, as many times over as that part is in one (2 belt packs → 2 chargers)
+    const children = new Map();
+    for (const p of b.parts) for (const c of p.kind.children || []) {
+      const k = children.get(c.key);
+      if (k) k.qty += c.qty * p.qty;
+      else children.set(c.key, { ...c, qty: c.qty * p.qty });
+    }
     out.push({
       key, bundled: true, category: home.category, type: home.type, subcategory: home.subcategory, also: [],
       name: b.name, male_connector: null, female_connector: null, input_connector: null, outputs: null, layout_values: null, length_m: null,
@@ -389,6 +417,7 @@ function bundleItems(kinds, metaByKey, reserved, extras) {
       details: `Multi-part item: ${pieces} pieces`,
       members: b.parts.map((p) => ({ key: p.kind.key, label: p.kind.label, details: p.kind.details, qty: p.qty, total: p.kind.total, available: p.kind.available })),
       set_keys: Object.fromEntries(b.parts.map((p) => [p.kind.key, p.qty])),
+      children: [...children.values()],
     });
   }
   return out;

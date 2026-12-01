@@ -300,6 +300,21 @@ async function subcategoryPage(slug) {
   </div>`);
 }
 
+// What one booking of an item includes: the parts of a multi-part item or linked set, plus any accessories that go
+// out with them (e.g. a charger). A single item with accessories gets the box too, listing itself and them.
+function multipartBox(it) {
+  const parts = it.set || it.bundled ? it.members || [] : [];
+  const children = it.children || [];
+  if (!parts.length && !children.length) return '';
+  const rows = parts.length ? parts : [{ label: it.label, details: it.details, qty: 1 }];
+  const line = (m) => html`<li><span class="multipart-qty">${m.qty || 1} ×</span> <span>${m.label}${m.details ? html` <span class="muted small">${m.details}</span>` : ''}</span></li>`;
+  return html`<div class="multipart">
+    <div class="multipart-head"><span class="multipart-badge">${parts.length ? 'Multi-part item' : 'Comes with extras'}</span>
+      <span class="muted small">${parts.length ? 'These only work together, so they are hired as one. Each one you book includes:' : 'Each one you book includes:'}</span></div>
+    <ul class="multipart-list">${rows.map(line)}${children.map(line)}</ul>
+  </div>`;
+}
+
 async function itemPage(key) {
   const data = await api('GET', `/api/items/${encodeURIComponent(key)}` + qs(dateWindow()));
   const it = data.item;
@@ -334,11 +349,7 @@ async function itemPage(key) {
           <div><span class="k">We own</span><span>${plural(it.total, 'of these', 'of these')}</span></div>
           <div><span class="k">${data.dated ? 'Free for your dates' : 'Free right now'}</span><span>${availPill(it.available, data.dated)}</span></div>
         </div>
-        ${(it.set || it.bundled) && it.members?.length ? html`<div class="multipart">
-          <div class="multipart-head"><span class="multipart-badge">Multi-part item</span>
-            <span class="muted small">These only work together, so they are hired as one. Each one you book includes:</span></div>
-          <ul class="multipart-list">${it.members.map((m) => html`<li><span class="multipart-qty">${m.qty || 1} ×</span> <span>${m.label}${m.details ? html` <span class="muted small">${m.details}</span>` : ''}</span></li>`)}</ul>
-        </div>` : ''}
+        ${multipartBox(it)}
         ${it.about ? html`<h2>About this item</h2><p class="about">${it.about}</p>` : ''}
 
         <div class="add-box">
