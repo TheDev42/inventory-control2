@@ -18,6 +18,7 @@ Settings are in `docker-compose.yml`:
 | `TZ` | Time zone (matters for PAT "due" dates), default `Europe/London` |
 | `BARCODE_DIGITS` | Barcode width, default `5` (`00001`). Numeric codes shorter than this are padded with leading zeros; `0` turns padding off |
 | `AUTH_USER` / `AUTH_PASS` | Optional. Set both to require a login (basic auth). **Do this if the server is reachable from the internet, and put it behind HTTPS.** |
+| `API_KEY` | Optional. Key the network **Dashboard** sends to read `/api/v1/dashboard` (stock, PAT, rentals, hire-site bookings and activity as one read-only summary). With it set, that address needs the key (`X-API-Key` header) and skips the `AUTH_USER` / `AUTH_PASS` login; without it, the address is like any other page |
 | `HIRE_PORT` | The public hire site's port inside the container, default `3090` (published as **90**). `0` turns the site off altogether |
 | `HIRE_CONTACT_EMAIL` / `HIRE_CONTACT_PHONE` | Optional. Shown in the hire site's footer so customers can get hold of you |
 | `HIRE_LOGO_PATH` | Logo shown at the top of the hire site until you upload your own from *Hire site → Pictures & wording*; default is the bundled `server/assets/FaderUp-Logo-black.png`. Set to an empty string for no logo at all until one is uploaded |

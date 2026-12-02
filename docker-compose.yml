@@ -32,6 +32,8 @@ services:
       HIRE_CONTACT_PHONE: ""
       # Set to 1 if the hire site sits behind a reverse proxy, so rate limiting sees the real caller
       # HIRE_TRUST_PROXY: "1"
+      # Optional: key the network Dashboard sends to read /api/v1/dashboard (also lets it past AUTH_USER / AUTH_PASS)
+      # API_KEY: "make-up-a-long-random-string"
       # Optional: uncomment to require a login (browser basic-auth prompt)
       # AUTH_USER: admin
       # AUTH_PASS: change-me

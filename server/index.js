@@ -18,6 +18,7 @@ import * as categories from './categories.js';
 import * as products from './products.js';
 import * as kits from './kits.js';
 import { createHireApp } from './hire-server.js';
+import { dashboardMetrics } from './api-v1.js';
 
 const app = express();
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -31,10 +32,20 @@ const id = (req) => {
 app.disable('x-powered-by');
 app.get('/healthz', (_req, res) => res.json({ ok: true }));
 
+const digest = (s) => crypto.createHash('sha256').update(String(s)).digest();
+const same = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
+
+/* Read-only summary for the network Dashboard. With API_KEY set, it needs that key (X-API-Key header or ?key=)
+   and skips the basic-auth login below; without API_KEY it is treated like any other page. */
+const API_KEY = process.env.API_KEY || '';
+app.get('/api/v1/dashboard', (req, res, next) => {
+  if (!API_KEY) return next();
+  if (!same(req.get('x-api-key') || req.query.key || '', API_KEY)) return res.status(401).json({ error: 'Wrong or missing API key' });
+  res.set('Cache-Control', 'no-store').json(dashboardMetrics());
+});
+
 /* Optional basic-auth: set AUTH_USER and AUTH_PASS */
 if (process.env.AUTH_USER && process.env.AUTH_PASS) {
-  const digest = (s) => crypto.createHash('sha256').update(String(s)).digest();
-  const same = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
   app.use((req, res, next) => {
     const [scheme, b64] = (req.headers.authorization || '').split(' ');
     if (scheme === 'Basic' && b64) {
@@ -77,6 +88,7 @@ app.get('/api/meta', (_req, res) => {
 });
 
 app.get('/api/dashboard', (_req, res) => res.json(dashboard()));
+app.get('/api/v1/dashboard', (_req, res) => res.set('Cache-Control', 'no-store').json(dashboardMetrics()));
 // ?sets=1: linked kit (pairs and children) is listed as one line per set instead of one per item
 app.get('/api/overview', (req, res) => res.json(overview(req.query.owner, { withSets: req.query.sets === '1' })));
 
